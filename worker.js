@@ -20,7 +20,7 @@ const DEFAULT_DESC =
 const BAD_WORDS = ["хуй", "хуе", "пизд", "ебал", "ебат", "ебан", "бляд", "сука", "нахуй", "мудак", "долбоеб"];
 const LINK_RE = /(https?:\/\/|www\.|t\.me\/|@[A-Za-z0-9_]{4,})/i;
 const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10, CAPTCHA_TTL = 300;
-const WARN_MUTE = [600, 3600, 86400];
+const WARN_MUTE = [600, 3600];
 
 const BOT_USERNAME = "quantum_ii_bot";
 const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
@@ -98,7 +98,7 @@ async function punish(env, chatId, user, reason) {
   }
 }
 
-async function onJoin(env, chatId, user) {
+async function onJoin(env, chatId, user, referrer) {
   if (!user || user.is_bot) return;
   await tg(env, "restrictChatMember", { chat_id: chatId, user_id: user.id, permissions: MUTED });
   const r = await tg(env, "sendMessage", {
@@ -106,22 +106,39 @@ async function onJoin(env, chatId, user) {
     text: `👋 ${mention(user)}, добро пожаловать!\nНажмите «Я человек» в течение 5 минут, иначе бот замьютит.\n\n${RULES}`,
     reply_markup: { inline_keyboard: [[{ text: "✅ Я человек", callback_data: `cap:${user.id}` }]] },
   });
-  if (r) await kvPut(env, `pending:${chatId}:${user.id}`, { mid: r.message_id, ts: Date.now() }, 900);
+  if (r) await kvPut(env, `pending:${chatId}:${user.id}`, { mid: r.message_id, ts: Date.now(), ref: Number(referrer) || null }, 900);
 }
 
 async function onCallback(env, cq) {
   const data = cq.data || "";
   if (!data.startsWith("cap:")) return;
+  if (!cq.message || !cq.message.chat) return;
   const chatId = cq.message.chat.id;
-  const uid = Number(data.split(":")[1]);
+  const uid = Number(data.slice(4));
+  if (!Number.isSafeInteger(uid)) return;
   if (cq.from.id !== uid) {
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Это не ваша кнопка 🙂", show_alert: true });
+    return;
+  }
+  const pending = await kvGet(env, `pending:${chatId}:${uid}`);
+  if (!pending || pending.mid !== cq.message.message_id || Date.now() - pending.ts > CAPTCHA_TTL * 1000) {
+    await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Время проверки истекло. Попросите админа пригласить вас снова.", show_alert: true });
     return;
   }
   await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Проверка пройдена ✅" });
   await tg(env, "restrictChatMember", { chat_id: chatId, user_id: uid, permissions: FREE });
   await tg(env, "deleteMessage", { chat_id: chatId, message_id: cq.message.message_id });
   await env.STATE.delete(`pending:${chatId}:${uid}`);
+  const referrer = Number(pending.ref) || 0;
+  if (referrer && referrer !== uid && !(await env.STATE.get(`refclaim:${chatId}:${uid}`))) {
+    const refs = (await kvGet(env, `refs:${chatId}`)) || {};
+    refs[referrer] = (Number(refs[referrer]) || 0) + 1;
+    await kvPut(env, `refs:${chatId}`, refs);
+    await env.STATE.put(`refclaim:${chatId}:${uid}`, String(referrer));
+    const milestone = { 3: "3 приглашённых — персональное закреп-приветствие!", 5: "5 приглашённых — VIP-статус в чате!", 10: "10 приглашённых — приз от админов! 🏆" }[refs[referrer]];
+    await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
+      text: `🎁 +1 балл: ${mention({ id: uid, first_name: cq.from.first_name || "новичок" })} прошёл капчу по ссылке участника id${referrer}. Всего: ${refs[referrer]}.${milestone ? `\\n🎉 РУБЕЖ! ${milestone}` : ""}` });
+  }
   await tg(env, "sendMessage", { chat_id: chatId,
     text: "🎉 Доступ открыт! Позови друзей: /ref — твоя личная ссылка, за каждого друга балл. Топ-3 — призы! /top",
     reply_markup: { inline_keyboard: [[{ text: "📨 Позвать друга", switch_inline_query: "Залетай в наш чат — живо, весело и с AI-админом! " }]] } });
@@ -213,7 +230,20 @@ async function aiModerate(env, chatId, user, text, msg) {
   }
 }
 
+async function allowAiRequest(env, chatId, userId, limit = 5) {
+  const minute = Math.floor(Date.now() / 60000);
+  const key = `aiuser:${chatId}:${userId}:${minute}`;
+  const count = Number((await kvGet(env, key)) || 0);
+  if (count >= limit) return false;
+  await kvPut(env, key, count + 1, 120);
+  return true;
+}
+
 async function aiAnswer(env, chatId, user, question, replyTo) {
+  if (!(await allowAiRequest(env, chatId, user.id))) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Слишком много AI-запросов. Попробуйте через минуту." });
+    return;
+  }
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
   const ans = await aiRun(env,
     "Ты QUANTUM — дружелюбный бот-администратор русскоязычного Telegram-чата. Отвечай кратко (до 4 предложений), по-русски, без markdown и без HTML-тегов. Правила чата:\n" + RULES,
@@ -279,6 +309,7 @@ async function handleMessage(env, msg) {
       return;
     }
     if (cmd === "/digest") {
+      if (!(await allowAiRequest(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Слишком много AI-запросов. Попробуйте через минуту." }); return; }
       const log = (await kvGet(env, `log:${chatId}`)) || [];
       if (log.length < 3) { await tg(env, "sendMessage", { chat_id: chatId, text: "Пока слишком тихо для сводки." }); return; }
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
@@ -289,6 +320,7 @@ async function handleMessage(env, msg) {
     }
     if (cmd === "/promo") {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      if (!(await allowAiRequest(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Слишком много AI-запросов. Попробуйте через минуту." }); return; }
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       const post = await aiRun(env,
         'Напиши энергичный промо-пост для Telegram-чата' + (arg ? ' по теме: "' + arg.slice(0, 200) + '"' : "") + '. До 400 знаков, по-русски, с эмодзи, с призывом позвать друзей по личной ссылке (/ref). Без markdown.',
@@ -311,8 +343,8 @@ async function handleMessage(env, msg) {
       } catch (e) { console.log("QC HOLDERS ERR", e && e.message); }
       await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
         text: "⚛️ <b>QUANCORE ($QC)</b> — токен нашего чата\n\n" +
-          "🧪 Эмиссия: " + (supply || "100 000 000 000") + " QC\n" +
-          "👥 Холдеров: " + (holders || "311+") + "\n" +
+          "🧪 Эмиссия: " + (supply || "данные временно недоступны") + " QC\n" +
+          "👥 Холдеров: " + (holders || "данные временно недоступны") + "\n" +
           (pool
             ? "💧 Ликвидность: пул на DEX есть — токен можно торговать.\n"
             : "💧 Ликвидность: ⚠️ пул на DEX пока не развёрнут — токен нельзя купить/продать. Статус обновляется автоматически при появлении пула.\n") +
@@ -410,16 +442,7 @@ async function handleUpdate(env, u) {
       const link = cm.invite_link && cm.invite_link.invite_link;
       const map = (await kvGet(env, `links:${cid}`)) || {};
       const ref = link ? map[link] : null;
-      if (ref && Number(ref) !== newbie.id && !newbie.is_bot) {
-        const refs = (await kvGet(env, `refs:${cid}`)) || {};
-        const before = Number(refs[ref]) || 0;
-        refs[ref] = before + 1;
-        await kvPut(env, `refs:${cid}`, refs);
-        const ms = { 3: "3 приглашённых — персональное закреп-приветствие!", 5: "5 приглашённых — VIP-статус в чате!", 10: "10 приглашённых — приз от админов! 🏆" }[refs[ref]];
-        await tg(env, "sendMessage", { chat_id: cid, parse_mode: "HTML",
-          text: `🎁 +1 балл: ${mention(newbie)} пришёл по личной ссылке — всего ${refs[ref]}.${ms ? `\n🎉 РУБЕЖ! ${ms}` : ""}` });
-      }
-      await onJoin(env, cid, newbie);
+      await onJoin(env, cid, newbie, ref);
     }
   }
 }
@@ -468,10 +491,9 @@ async function weeklyPromo(env) {
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "GET") {
-      const me = await tg(env, "getMe", {});
-      return Response.json({ ok: true, service: "QUANTUM bot", bot: me && me.username, time: new Date().toISOString() });
+      return Response.json({ ok: true, service: "QUANTUM bot", time: new Date().toISOString() });
     }
-    if (env.WEBHOOK_SECRET && request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+    if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
       return new Response("forbidden", { status: 403 });
     }
     let update;

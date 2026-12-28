@@ -5,11 +5,14 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"   # авто-сверка с хабом каждые 6 часов
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -18,26 +21,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Skip if no new commits
         id: check
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          LAST=$(curl -s "https://api.cloudflare.com/client/v4/accounts/${{ secrets.CLOUDFLARE_ACCOUNT_ID }}/workers/scripts/quantum-bot/versions?per_page=1" \
-            -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" | grep -oE '"creation_time":"[^"]+"' | head -1 | cut -d'"' -f4 || true)
-          if [ -n "$LAST" ] && [ -z "$(git log --since="$LAST" --oneline 2>/dev/null)" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "No new commits since last deploy — skipping."
+          set -euo pipefail
+          response="$(curl --fail --silent --show-error "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/quantum-bot/versions?per_page=1" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")"
+          last="$(printf '%s' "$response" | jq -r '.result[0].metadata.created_on // .result[0].created_on // empty')"
+          if [ -n "$last" ] && ! git log -1 --since="$last" --format=%H | grep -q .; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "No new commits since last deploy — skipping."
           fi
       - name: Deploy Worker
         if: steps.check.outputs.skip != 'true'
-        run: npx --yes wrangler@3 deploy
+        run: npx --yes wrangler@4 deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Sync Worker secrets
         if: steps.check.outputs.skip != 'true'
-        run: |
-          echo "${{ secrets.TELEGRAM_BOT_TOKEN }}" | npx --yes wrangler@3 secret put TELEGRAM_BOT_TOKEN
-          echo "${{ secrets.WEBHOOK_SECRET }}" | npx --yes wrangler@3 secret put WEBHOOK_SECRET
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TELEGRAM_BOT_TOKEN" | npx --yes wrangler@4 secret put TELEGRAM_BOT_TOKEN
+          printf '%s' "$WEBHOOK_SECRET" | npx --yes wrangler@4 secret put WEBHOOK_SECRET
