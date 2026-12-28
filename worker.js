@@ -570,5 +570,6 @@ export default {
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(weeklyPromo(env).catch((e) => console.log("cron error", e && e.stack)));
+    ctx.waitUntil(pollQcTrades(env).catch((e) => console.log("QC DEX cron error", e && e.stack)));
   },
 };
