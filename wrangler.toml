@@ -1,0 +1,11 @@
+name = "quantum-bot"
+main = "worker.js"
+compatibility_date = "2024-09-23"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "a9fac0068d6c4950b5f4aad6016aed39"
+
+[triggers]
+crons = ["* * * * *"]
