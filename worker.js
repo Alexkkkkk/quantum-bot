@@ -248,7 +248,7 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text:
         "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
         "AI: /ask вопрос — спросить бота, /digest — сводка обсуждения; упомяните @quantum_ii_bot или ответьте реплаем на сообщение бота — AI ответит.\n" +
-        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация вкл/выкл." });
+        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация. AI-маркетинг: /campaign тема, /campaign_preview, /campaign_publish, /campaign_cancel." });
       return;
     }
     if (cmd === "/ref") {
@@ -286,6 +286,50 @@ async function handleMessage(env, msg) {
       const transcript = log.map((m) => `${m.u}: ${m.t}`).join("\n").slice(-4000);
       const sum = await aiRun(env, "Сделай краткую сводку о чём сейчас говорят в чате: 3–5 пунктов, по-русски, без markdown.", transcript);
       await tg(env, "sendMessage", { chat_id: chatId, text: sum ? "🧠 Сводка обсуждения:\n" + sum : "🤖 AI сейчас недоступен, попробуйте позже." });
+      return;
+    }
+    if (cmd === "/campaign") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      if (!arg) { await tg(env, "sendMessage", { chat_id: chatId, text: "Укажите тему: /campaign новости QUANCORE и обновления сообщества" }); return; }
+      if (!(await allowAiRequest(env, chatId, user.id, 2))) { await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Лимит генерации кампаний. Попробуйте позже." }); return; }
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      const brief = arg.slice(0, 500);
+      const campaign = await aiRun(env,
+        "Ты AI-маркетолог проекта QUANTUM и токена QUANCORE ($QC) в TON. Подготовь безопасную рекламную кампанию на русском языке. Верни строго 4 блока с заголовками TELEGRAM, X, VIDEO, CTA. Telegram: до 500 знаков. X: до 240 знаков. VIDEO: сценарий вертикального ролика на 20 секунд, 3 сцены. CTA: один честный призыв к действию. Не обещай доходность, рост цены, гарантии, листинг, прибыль или безопасность инвестиций. Не выдумывай цифры, партнерства, аудиторию, объемы, результаты и события. Если факт не дан во вводных, не утверждай его. Не используй искусственную срочность и давление. Не называй покупку QC инвестицией.",
+        "Контекст кампании: " + brief + "\nИзвестно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Сайт/DEX/статистику не выдумывать.");
+      if (!campaign) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI сейчас недоступен, попробуйте позже." }); return; }
+      await kvPut(env, "campaign:draft:" + chatId, { author: user.id, created: Date.now(), content: campaign }, 86400);
+      const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 Черновик рекламной кампании QUANTUM готов. В группе используйте /campaign_preview для просмотра и /campaign_publish для публикации." });
+      if (privateSent && privateSent.ok) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа и отправлен вам в личные сообщения. Публикация только после /campaign_publish." });
+      } else {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа. Просмотр: /campaign_preview. Публикация: /campaign_publish." });
+      }
+      return;
+    }
+    if (cmd === "/campaign_preview") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      const draft = await kvGet(env, "campaign:draft:" + chatId);
+      if (!draft || !draft.content) { await tg(env, "sendMessage", { chat_id: chatId, text: "Черновик не найден. Создайте его: /campaign тема" }); return; }
+      await tg(env, "sendMessage", { chat_id: chatId, text: "📝 ЧЕРНОВИК КАМПАНИИ — не опубликован\n\n" + draft.content.slice(0, 3500) });
+      return;
+    }
+    if (cmd === "/campaign_publish") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      const draft = await kvGet(env, "campaign:draft:" + chatId);
+      if (!draft || !draft.content) { await tg(env, "sendMessage", { chat_id: chatId, text: "Нет черновика. Создайте: /campaign тема" }); return; }
+      const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(draft.content);
+      const post = match ? match[1].trim() : draft.content.trim();
+      if (!post) { await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось выделить Telegram-пост. Проверьте /campaign_preview." }); return; }
+      await tg(env, "sendMessage", { chat_id: chatId, text: post.slice(0, 3900), disable_web_page_preview: true });
+      await kvPut(env, "campaign:last_published:" + chatId, { at: Date.now(), by: user.id }, 2592000);
+      await env.STATE.delete("campaign:draft:" + chatId);
+      return;
+    }
+    if (cmd === "/campaign_cancel") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await env.STATE.delete("campaign:draft:" + chatId);
+      await tg(env, "sendMessage", { chat_id: chatId, text: "Черновик кампании удалён." });
       return;
     }
     if (cmd === "/promo") {
