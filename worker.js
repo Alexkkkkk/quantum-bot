@@ -209,6 +209,21 @@ async function allowAiRequest(env, chatId, userId, limit = 5) {
   return true;
 }
 
+async function aiCampaign(env, chatId, user, topic) {
+  if (!(await allowAiRequest(env, chatId, user.id, 2))) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Лимит генерации кампании: 2 пакета в минуту. Попробуйте позже." });
+    return;
+  }
+  await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+  const system = "Ты AI-маркетолог проекта QUANTUM / QUANCORE для органического продвижения. Создай честный контент-пакет на русском языке. Верни строго 4 раздела с заголовками: TELEGRAM, X, SHORT VIDEO, CTA. Telegram до 600 знаков; X до 260 знаков; сценарий видео 20-30 секунд с кадрами и озвучкой; CTA короткий. Факты: существует Telegram-сообщество QUANTUM, бот @quantum_ii_bot помогает с модерацией и AI-ответами; токен называется QUANCORE ($QC), сеть TON, адрес контракта " + QC_TOKEN + ". Не выдумывай цену, доходность, листинги, партнёрства, объёмы, капитализацию, число держателей или результаты. Не обещай рост цены и прибыль, не призывай покупать токен как инвестицию. Не используй искусственный дефицит, спам и гарантии. Предлагай присоединиться к сообществу и изучить публичную информацию. Если тема не подтверждена — обозначь её как вопрос/план, а не факт.";
+  const prompt = "Тема кампании: " + String(topic || "знакомство с QUANTUM и его AI-инструментами").slice(0, 240) + ". Подготовь публикации для органического охвата без рекламного бюджета. Тон: технологичный, ясный, дружелюбный, без финансовых обещаний.";
+  const out = await env.AI.run(AI_MODEL, { messages: [{ role: "system", content: system }, { role: "user", content: prompt }], max_tokens: 850, temperature: 0.55 });
+  const content = String((out && (out.response || out.result)) || "").trim();
+  if (!content) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI не смог подготовить кампанию. Попробуйте позже." }); return; }
+  const saved = { by: user.id, at: Date.now(), topic: String(topic || "organic").slice(0, 240), content: content.slice(0, 5000) };
+  await kvPut(env, "marketing:last:" + chatId, saved, 2592000);
+  await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 AI-КАМПАНИЯ QUANTUM\n\n" + content.slice(0, 3800) + "\n\n📝 Черновик сохранён на 30 дней. Публикация — после проверки администратором.", disable_web_page_preview: true });
+}
 async function aiAnswer(env, chatId, user, question, replyTo) {
   if (!(await allowAiRequest(env, chatId, user.id))) {
     await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Слишком много AI-запросов. Попробуйте через минуту." });
@@ -248,7 +263,7 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text:
         "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
         "AI: /ask вопрос — спросить бота, /digest — сводка обсуждения; упомяните @quantum_ii_bot или ответьте реплаем на сообщение бота — AI ответит.\n" +
-        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация вкл/выкл." });
+        "Админам: /campaign [тема] — AI-пакет постов для Telegram/X/видео; /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация вкл/выкл." });
       return;
     }
     if (cmd === "/ref") {
@@ -286,6 +301,11 @@ async function handleMessage(env, msg) {
       const transcript = log.map((m) => `${m.u}: ${m.t}`).join("\n").slice(-4000);
       const sum = await aiRun(env, "Сделай краткую сводку о чём сейчас говорят в чате: 3–5 пунктов, по-русски, без markdown.", transcript);
       await tg(env, "sendMessage", { chat_id: chatId, text: sum ? "🧠 Сводка обсуждения:\n" + sum : "🤖 AI сейчас недоступен, попробуйте позже." });
+      return;
+    }
+    if (cmd === "/campaign") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await aiCampaign(env, chatId, user, arg);
       return;
     }
     if (cmd === "/promo") {
