@@ -11,7 +11,7 @@ const RULES = `📜 ПРАВИЛА ЧАТА
 6. Нарушение: предупреждение → мут → бан.
 
 Новички: при входе нажмите кнопку «Я человек» — иначе бот замьютит.
-Команды: /rules /help /id /ref /top /ask /digest /promo`;
+Команды: /rules /help /id /ref /top /ask /digest /promo /token`;
 
 const DEFAULT_DESC =
   "Чат для общения. Правила — в закреплённом сообщении. " +
@@ -24,6 +24,8 @@ const WARN_MUTE = [600, 3600, 86400];
 
 const BOT_USERNAME = "quantum_ii_bot";
 const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const QC_TOKEN = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
+const QC_LAUNCH = "https://tonraffles.app/jetton/fairlaunch/QC";
 const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
 
 const MUTED = {
@@ -294,6 +296,22 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text: post || "🔥 Залетай в чат! Позови друзей: /ref — личная ссылка, /top — лидеры конкурса." });
       return;
     }
+    if (cmd === "/token") {
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      let supply = null;
+      try {
+        const j = await fetch("https://tonapi.io/v2/jettons/" + QC_TOKEN).then((r) => r.json());
+        if (j && j.total_supply) supply = (BigInt(j.total_supply) / 1000000000n).toLocaleString("ru-RU");
+      } catch (e) { console.log("QC ERR", e && e.message); }
+      await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
+        text: "⚛️ <b>QUANCORE ($QC)</b> — токен нашего чата\n\n" +
+          "🧪 Эмиссия: " + (supply || "100 000 000 000") + " QC\n" +
+          "🚀 Fairlaunch: " + QC_LAUNCH + "\n" +
+          "📅 Клейм токенов: с 13.07.2026\n" +
+          "🪙 Токен: <code>" + QC_TOKEN + "</code>\n\n" +
+          "💎 Зови друзей — /ref, лидеры — /top. Стань узлом сети QUANCORE!" });
+      return;
+    }
     if (cmd === "/aion" || cmd === "/aioff") {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
       await kvPut(env, `ai:${chatId}`, cmd === "/aion");
@@ -430,6 +448,7 @@ async function weeklyPromo(env) {
       const rows = Object.entries(refs).sort((a, b) => b[1] - a[1]).slice(0, 3);
       await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
         text: "🔥 Конкурс продолжается! /ref — личная ссылка, /top — таблица лидеров. Призы на рубежах 3/5/10!" +
+          "\n⚛️ Токен чата $QC — /token: fairlaunch, эмиссия и клейм." +
           (rows.length ? "\n🥇 Текущие лидеры: " + rows.map(([u, c]) => `id${u} (${c})`).join(", ") : "") });
       await kvPut(env, wk, week);
     }
