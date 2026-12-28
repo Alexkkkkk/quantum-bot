@@ -298,7 +298,12 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text: post || "🔥 Залетай в чат! Позови друзей: /ref — личная ссылка, /top — лидеры конкурса." });
       return;
     }
-    if (cmd === "/qcalerts_on" || cmd === "/qcalerts_off") {\n      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }\n      await qcAlerts(env, chatId, cmd === "/qcalerts_on");\n      return;\n    }\n    if (cmd === "/token") {
+    if (cmd === "/qcalerts_on" || cmd === "/qcalerts_off") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await qcAlerts(env, chatId, cmd === "/qcalerts_on");
+      return;
+    }
+    if (cmd === "/token") {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       let supply = null, holders = null, pool = false;
       try {
