@@ -1,0 +1,323 @@
+// QUANTUM — Telegram-бот-администратор чата.
+// Cloudflare Worker (webhook + cron), состояние в KV.
+
+const RULES = `📜 ПРАВИЛА ЧАТА
+
+1. Только по теме чата.
+2. Без рекламы, ссылок и @username.
+3. Без мата и оскорблений.
+4. Без флуда, капса и стикер-спама.
+5. Реклама — только по согласованию с админами.
+6. Нарушение: предупреждение → мут → бан.
+
+Новички: при входе нажмите кнопку «Я человек» — иначе бот замьютит.
+Команды: /rules /help /id /ref /top`;
+
+const DEFAULT_DESC =
+  "Чат для общения. Правила — в закреплённом сообщении. " +
+  "Капча при входе, антиспам включён. Вопросы админам — через /help.";
+
+const BAD_WORDS = ["хуй", "хуе", "пизд", "ебал", "ебат", "ебан", "бляд", "сука", "нахуй", "мудак", "долбоеб"];
+const LINK_RE = /(https?:\/\/|www\.|t\.me\/|@[A-Za-z0-9_]{4,})/i;
+const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10, CAPTCHA_TTL = 300;
+const WARN_MUTE = [600, 3600, 86400];
+
+const MUTED = {
+  can_send_messages: false, can_send_audios: false, can_send_documents: false,
+  can_send_photos: false, can_send_videos: false, can_send_video_notes: false,
+  can_send_voice_notes: false, can_send_polls: false, can_send_other_messages: false,
+  can_add_web_page_previews: false, can_invite_users: false, can_pin_messages: false,
+  can_change_info: false, can_manage_topics: false,
+};
+const FREE = {
+  ...MUTED, can_send_messages: true, can_send_audios: true, can_send_documents: true,
+  can_send_photos: true, can_send_videos: true, can_send_video_notes: true,
+  can_send_voice_notes: true, can_send_polls: true, can_send_other_messages: true,
+  can_add_web_page_previews: true, can_invite_users: true,
+};
+
+async function tg(env, method, payload) {
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload || {}),
+    });
+    const j = await r.json();
+    if (!j.ok) { console.log("TG ERR", method, j.description); return null; }
+    return j.result;
+  } catch (e) { console.log("TG EXC", method, e && e.message); return null; }
+}
+
+async function kvGet(env, key) {
+  const v = await env.STATE.get(key);
+  if (v === null) return null;
+  try { return JSON.parse(v); } catch { return v; }
+}
+async function kvPut(env, key, value, ttl) {
+  await env.STATE.put(key, JSON.stringify(value), ttl ? { expirationTtl: ttl } : undefined);
+}
+
+const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const mention = (u) => `<a href="tg://user?id=${u.id}">${esc(u.first_name || "участник")}</a>`;
+
+async function isAdmin(env, chatId, userId) {
+  const key = `admin:${chatId}:${userId}`;
+  const cached = await env.STATE.get(key);
+  if (cached === "1") return true;
+  if (cached === "0") return false;
+  const m = await tg(env, "getChatMember", { chat_id: chatId, user_id: userId });
+  const ok = !!(m && (m.status === "administrator" || m.status === "creator"));
+  await env.STATE.put(key, ok ? "1" : "0", { expirationTtl: 120 });
+  return ok;
+}
+
+async function punish(env, chatId, user, reason) {
+  const key = `warn:${chatId}:${user.id}`;
+  const n = Number((await kvGet(env, key)) || 0) + 1;
+  await env.STATE.put(key, String(n));
+  if (n <= WARN_MUTE.length) {
+    await tg(env, "restrictChatMember", {
+      chat_id: chatId, user_id: user.id, permissions: MUTED,
+      until_date: Math.floor(Date.now() / 1000) + WARN_MUTE[n - 1],
+    });
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `⚠️ ${mention(user)}, предупреждение ${n}/${WARN_MUTE.length}: ${reason}. Мут ${Math.round(WARN_MUTE[n - 1] / 60)} мин.`,
+    });
+  } else {
+    await tg(env, "banChatMember", { chat_id: chatId, user_id: user.id });
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `🚫 ${mention(user)} забанен: лимит предупреждений исчерпан.`,
+    });
+  }
+}
+
+async function onJoin(env, chatId, user) {
+  if (!user || user.is_bot) return;
+  await tg(env, "restrictChatMember", { chat_id: chatId, user_id: user.id, permissions: MUTED });
+  const r = await tg(env, "sendMessage", {
+    chat_id: chatId, parse_mode: "HTML",
+    text: `👋 ${mention(user)}, добро пожаловать!\nНажмите «Я человек» в течение 5 минут, иначе бот замьютит.\n\n${RULES}`,
+    reply_markup: { inline_keyboard: [[{ text: "✅ Я человек", callback_data: `cap:${user.id}` }]] },
+  });
+  if (r) await kvPut(env, `pending:${chatId}:${user.id}`, { mid: r.message_id, ts: Date.now() }, 900);
+}
+
+async function onCallback(env, cq) {
+  const data = cq.data || "";
+  if (!data.startsWith("cap:")) return;
+  const chatId = cq.message.chat.id;
+  const uid = Number(data.split(":")[1]);
+  if (cq.from.id !== uid) {
+    await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Это не ваша кнопка 🙂", show_alert: true });
+    return;
+  }
+  await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Проверка пройдена ✅" });
+  await tg(env, "restrictChatMember", { chat_id: chatId, user_id: uid, permissions: FREE });
+  await tg(env, "deleteMessage", { chat_id: chatId, message_id: cq.message.message_id });
+  await env.STATE.delete(`pending:${chatId}:${uid}`);
+}
+
+async function setupChat(env, chatId, byId) {
+  const rep = [];
+  const desc = (await kvGet(env, `desc:${chatId}`)) || DEFAULT_DESC;
+  if (await tg(env, "setChatDescription", { chat_id: chatId, description: desc.slice(0, 255) })) rep.push("описание чата");
+  const perm = {
+    can_send_messages: true, can_send_audios: true, can_send_documents: true, can_send_photos: true,
+    can_send_videos: true, can_send_video_notes: true, can_send_voice_notes: true, can_send_polls: true,
+    can_send_other_messages: true, can_add_web_page_previews: true, can_invite_users: true,
+    can_pin_messages: false, can_change_info: false, can_manage_topics: false,
+  };
+  if (await tg(env, "setChatPermissions", { chat_id: chatId, permissions: perm, use_independent_chat_permissions: true })) rep.push("права участников");
+  await tg(env, "setChatMenuButton", { chat_id: chatId, menu_button: { type: "commands" } });
+  const old = await kvGet(env, `rules_msg:${chatId}`);
+  if (old) await tg(env, "deleteMessage", { chat_id: chatId, message_id: old });
+  const r = await tg(env, "sendMessage", { chat_id: chatId, text: RULES });
+  if (r) {
+    await tg(env, "pinChatMessage", { chat_id: chatId, message_id: r.message_id, disable_notification: true });
+    await env.STATE.put(`rules_msg:${chatId}`, String(r.message_id));
+    rep.push("правила в закрепе");
+  }
+  if (byId) {
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: "✅ QUANTUM навёл порядок: " + rep.join(", ") + ".\n" +
+        "Дальше я сам: капча новичкам, антиспам (ссылки, мат, флуд), команды /rules /ref /top /warn /mute /ban.\n" +
+        "Админам: /setup (применить снова), /desc текст (описание), /title текст (название).",
+    });
+  }
+}
+
+async function personalLink(env, chatId, userId) {
+  const map = (await kvGet(env, `links:${chatId}`)) || {};
+  for (const [url, owner] of Object.entries(map)) if (Number(owner) === userId) return url;
+  const r = await tg(env, "createChatInviteLink", { chat_id: chatId, name: `ref${userId}`.slice(0, 32) });
+  if (!r) return null;
+  map[r.invite_link] = userId;
+  await kvPut(env, `links:${chatId}`, map);
+  return r.invite_link;
+}
+
+function toSeconds(s, def = 600) {
+  const m = /^(\d+)([mhd]?)$/.exec((s || "").trim());
+  if (!m) return def;
+  return Number(m[1]) * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
+}
+
+async function handleMessage(env, msg) {
+  const chatId = msg.chat.id, user = msg.from;
+  const text = msg.text || msg.caption || "";
+  if (!user) return;
+  if (msg.chat.type === "private") {
+    await tg(env, "sendMessage", { chat_id: chatId, text: text.startsWith("/start")
+      ? "Привет! Я QUANTUM — бот-администратор чата.\n\n1. Добавьте меня в группу.\n2. Сделайте администратором.\nВсё остальное я настрою сам: правила в закрепе, описание, права, капча новичкам, антиспам, /ref и /top."
+      : "Добавьте меня в группу и выдайте права администратора — дальше я всё настрою сам." });
+    return;
+  }
+  if (text.startsWith("/")) {
+    const [head, ...rest] = text.split(" ");
+    const cmd = head.split("@")[0].toLowerCase();
+    const arg = rest.join(" ").trim();
+    if (cmd === "/id") { await tg(env, "sendMessage", { chat_id: chatId, text: `chat_id: ${chatId}\nuser_id: ${user.id}` }); return; }
+    if (cmd === "/rules") { await tg(env, "sendMessage", { chat_id: chatId, text: RULES }); return; }
+    if (cmd === "/help") {
+      await tg(env, "sendMessage", { chat_id: chatId, text:
+        "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
+        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем)." });
+      return;
+    }
+    if (cmd === "/ref") {
+      const link = await personalLink(env, chatId, user.id);
+      if (link) {
+        const refs = (await kvGet(env, `refs:${chatId}`)) || {};
+        await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
+          text: `🔗 ${mention(user)}, ваша личная ссылка для конкурса:\n${link}\nПриглашено: ${refs[user.id] || 0}. Таблица лидеров — /top` });
+      } else {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Не смог создать ссылку: нужно право «Приглашать участников» у бота." });
+      }
+      return;
+    }
+    if (cmd === "/top") {
+      const refs = (await kvGet(env, `refs:${chatId}`)) || {};
+      const rows = Object.entries(refs).sort((a, b) => b[1] - a[1]).slice(0, 10);
+      await tg(env, "sendMessage", { chat_id: chatId, text: rows.length
+        ? "🏆 Лидеры конкурса:\n" + rows.map(([u, c], i) => `${i + 1}. id${u} — ${c} приглашённых`).join("\n")
+        : "Пока никого не пригласили. Команда /ref выдаст личную ссылку." });
+      return;
+    }
+    if (["/setup", "/desc", "/title", "/warn", "/mute", "/ban", "/unmute", "/del"].includes(cmd)) {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      if (cmd === "/setup") { await setupChat(env, chatId, user.id); return; }
+      if (cmd === "/desc") {
+        await kvPut(env, `desc:${chatId}`, arg.slice(0, 255));
+        await tg(env, "setChatDescription", { chat_id: chatId, description: arg.slice(0, 255) });
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Описание чата обновлено." });
+        return;
+      }
+      if (cmd === "/title") {
+        if (arg) { await tg(env, "setChatTitle", { chat_id: chatId, title: arg.slice(0, 128) }); await tg(env, "sendMessage", { chat_id: chatId, text: "Название чата обновлено." }); }
+        return;
+      }
+      const target = msg.reply_to_message && msg.reply_to_message.from;
+      if (!target) { await tg(env, "sendMessage", { chat_id: chatId, text: "Ответьте (реплаем) на сообщение нарушителя." }); return; }
+      if (cmd === "/warn") await punish(env, chatId, target, "нарушение правил");
+      else if (cmd === "/mute") {
+        await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: MUTED, until_date: Math.floor(Date.now() / 1000) + toSeconds(arg) });
+        await tg(env, "sendMessage", { chat_id: chatId, text: `🔇 ${target.first_name} в муте.` });
+      } else if (cmd === "/unmute") {
+        await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: FREE });
+        await env.STATE.delete(`warn:${chatId}:${target.id}`);
+        await tg(env, "sendMessage", { chat_id: chatId, text: `🔊 ${target.first_name} снова может писать.` });
+      } else if (cmd === "/ban") {
+        await tg(env, "banChatMember", { chat_id: chatId, user_id: target.id });
+        await tg(env, "sendMessage", { chat_id: chatId, text: `🚫 ${target.first_name} забанен.` });
+      } else if (cmd === "/del") {
+        await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.reply_to_message.message_id });
+      }
+      return;
+    }
+    return;
+  }
+  if (user.is_bot || (await isAdmin(env, chatId, user.id))) return;
+  const now = Date.now();
+  const fk = `flood:${chatId}:${user.id}`;
+  const hist = ((await kvGet(env, fk)) || []).filter((t) => now - t < FLOOD_WINDOW * 1000);
+  hist.push(now);
+  await kvPut(env, fk, hist, 120);
+  if (hist.length > FLOOD_LIMIT) {
+    await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
+    await kvPut(env, fk, [], 60);
+    await punish(env, chatId, user, "флуд");
+    return;
+  }
+  const low = text.toLowerCase();
+  const hasLink = LINK_RE.test(text);
+  if (hasLink || BAD_WORDS.some((w) => low.includes(w))) {
+    await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
+    await punish(env, chatId, user, hasLink ? "ссылки/реклама" : "мат");
+  }
+}
+
+async function handleUpdate(env, u) {
+  if (u.message) await handleMessage(env, u.message);
+  else if (u.callback_query) await onCallback(env, u.callback_query);
+  else if (u.my_chat_member) {
+    const st = u.my_chat_member.new_chat_member.status;
+    const cid = u.my_chat_member.chat.id;
+    console.log("my_chat_member", cid, st);
+    if (st === "administrator") await setupChat(env, cid, u.my_chat_member.from.id);
+  } else if (u.chat_member) {
+    const cm = u.chat_member;
+    if (cm.new_chat_member.status === "member" && ["left", "kicked"].includes(cm.old_chat_member.status)) {
+      const cid = cm.chat.id, newbie = cm.new_chat_member.user;
+      const link = cm.invite_link && cm.invite_link.invite_link;
+      const map = (await kvGet(env, `links:${cid}`)) || {};
+      const ref = link ? map[link] : null;
+      if (ref && Number(ref) !== newbie.id && !newbie.is_bot) {
+        const refs = (await kvGet(env, `refs:${cid}`)) || {};
+        refs[ref] = (Number(refs[ref]) || 0) + 1;
+        await kvPut(env, `refs:${cid}`, refs);
+        await tg(env, "sendMessage", { chat_id: cid, parse_mode: "HTML",
+          text: `🎁 +1 балл: ${mention(newbie)} пришёл по личной ссылке. У пригласившего теперь ${refs[ref]}.` });
+      }
+      await onJoin(env, cid, newbie);
+    }
+  }
+}
+
+async function checkCaptcha(env) {
+  const now = Date.now();
+  let cursor;
+  do {
+    const res = await env.STATE.list({ prefix: "pending:", cursor });
+    for (const k of res.keys) {
+      const v = await kvGet(env, k.name);
+      if (v && now - v.ts > CAPTCHA_TTL * 1000) {
+        const [, chatId, uid] = k.name.split(":");
+        await tg(env, "banChatMember", { chat_id: Number(chatId), user_id: Number(uid) });
+        await tg(env, "deleteMessage", { chat_id: Number(chatId), message_id: v.mid });
+        await env.STATE.delete(k.name);
+      }
+    }
+    cursor = res.list_complete ? null : res.cursor;
+  } while (cursor);
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    if (request.method === "GET") {
+      const me = await tg(env, "getMe", {});
+      return Response.json({ ok: true, service: "QUANTUM bot", bot: me && me.username, time: new Date().toISOString() });
+    }
+    if (env.WEBHOOK_SECRET && request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+      return new Response("forbidden", { status: 403 });
+    }
+    let update;
+    try { update = await request.json(); } catch { return new Response("bad json", { status: 400 }); }
+    ctx.waitUntil(handleUpdate(env, update).catch((e) => console.log("handle error", e && e.stack)));
+    return Response.json({ ok: true });
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(checkCaptcha(env).catch((e) => console.log("cron error", e && e.stack)));
+  },
+};
