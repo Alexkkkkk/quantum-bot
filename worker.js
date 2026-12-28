@@ -162,14 +162,14 @@ function toSeconds(s, def = 600) {
 
 // ---------- AI LAYER (Cloudflare Workers AI) ----------
 
-async function aiRun(env, system, prompt) {
+async function aiRun(env, system, prompt, maxTokens = 300) {
   try {
     const r = await env.AI.run(AI_MODEL, {
       messages: [
         { role: "system", content: system },
         { role: "user", content: prompt },
       ],
-      max_tokens: 300,
+      max_tokens: maxTokens,
       temperature: 0.3,
     });
     const out = r && (r.response || r.result);
@@ -296,10 +296,10 @@ async function handleMessage(env, msg) {
       const brief = arg.slice(0, 500);
       const campaign = await aiRun(env,
         "Ты AI-маркетолог проекта QUANTUM и токена QUANCORE ($QC) в TON. Подготовь безопасную рекламную кампанию на русском языке. Верни строго 4 блока с заголовками TELEGRAM, X, VIDEO, CTA. Telegram: до 500 знаков. X: до 240 знаков. VIDEO: сценарий вертикального ролика на 20 секунд, 3 сцены. CTA: один честный призыв к действию. Не обещай доходность, рост цены, гарантии, листинг, прибыль или безопасность инвестиций. Не выдумывай цифры, партнерства, аудиторию, объемы, результаты и события. Если факт не дан во вводных, не утверждай его. Не используй искусственную срочность и давление. Не называй покупку QC инвестицией.",
-        "Контекст кампании: " + brief + "\nИзвестно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Сайт/DEX/статистику не выдумывать.");
+        "Контекст кампании: " + brief + "\nИзвестно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Сайт/DEX/статистику не выдумывать.", 900);
       if (!campaign) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI сейчас недоступен, попробуйте позже." }); return; }
       await kvPut(env, "campaign:draft:" + chatId, { author: user.id, created: Date.now(), content: campaign }, 86400);
-      const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 Черновик рекламной кампании QUANTUM готов. В группе используйте /campaign_preview для просмотра и /campaign_publish для публикации." });
+      const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 ЧЕРНОВИК РЕКЛАМНОЙ КАМПАНИИ QUANTUM (не опубликован)\\n\\n" + campaign.slice(0, 3500) + "\\n\\nДля публикации Telegram-версии в группе используйте /campaign_publish." });
       if (privateSent && privateSent.ok) {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа и отправлен вам в личные сообщения. Публикация только после /campaign_publish." });
       } else {
