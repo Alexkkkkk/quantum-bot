@@ -80,3 +80,12 @@
 - `f99f568` Автообновление из хаба: расписание 6ч + пропуск без коммитов
 - `ffadaa5` Раскрутка: share-кнопка, призы 3/5/10, медали /top, /promo, еженедельный пост
 - `e3d6fb8` Команда /token: живые данные QUANCORE из TON + токен в постах
+
+
+## AI organic marketing
+
+- `/campaign [topic]` — admin-only command that generates a reviewable content pack for Telegram, X, and a 20–30 second short video.
+- Generated drafts are saved in the `STATE` KV namespace for 30 days under the chat's marketing key.
+- The generator uses the existing Cloudflare Workers AI binding and rate-limits generation to two packs per minute per admin.
+- It is draft-only: it does not publish to external social networks, send unsolicited DMs, buy ads, or spend funds.
+- Prompts explicitly prohibit invented token prices, returns, listings, partnerships, market caps, holder counts, and investment guarantees.
