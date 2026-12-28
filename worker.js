@@ -112,9 +112,10 @@ async function onJoin(env, chatId, user, referrer) {
 async function onCallback(env, cq) {
   const data = cq.data || "";
   if (!data.startsWith("cap:")) return;
+  if (!cq.message || !cq.message.chat) return;
   const chatId = cq.message.chat.id;
   const uid = Number(data.slice(4));
-  if (!Number.isSafeInteger(uid) || !cq.message || !cq.message.chat) return;
+  if (!Number.isSafeInteger(uid)) return;
   if (cq.from.id !== uid) {
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "Это не ваша кнопка 🙂", show_alert: true });
     return;
