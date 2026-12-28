@@ -80,3 +80,13 @@
 - `f99f568` Автообновление из хаба: расписание 6ч + пропуск без коммитов
 - `ffadaa5` Раскрутка: share-кнопка, призы 3/5/10, медали /top, /promo, еженедельный пост
 - `e3d6fb8` Команда /token: живые данные QUANCORE из TON + токен в постах
+
+
+## QUANCORE trade alerts
+
+The Worker can publish notifications about new $QC purchases detected in DeDust pools.
+
+- `/qcalerts_on` — enable purchase alerts for the current group (admins only).
+- `/qcalerts_off` — disable alerts for the current group (admins only).
+
+The first poll synchronizes recent trades without replaying historical purchases. Trade polling runs from the existing one-minute Cloudflare Cron Trigger and stores deduplication markers in the `STATE` KV namespace. Alerts include available token/TON amounts and a transaction link. Market price, FDV and LP figures are not fabricated when the upstream trade response does not provide them.
