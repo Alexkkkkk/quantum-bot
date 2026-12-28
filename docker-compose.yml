@@ -1,0 +1,7 @@
+services:
+  quantum-bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./quantum_state.json:/app/quantum_state.json

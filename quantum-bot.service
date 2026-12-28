@@ -1,0 +1,15 @@
+[Unit]
+Description=QUANTUM Telegram admin bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/quantum-bot
+ExecStart=/usr/bin/python3 -u /opt/quantum-bot/bot.py
+EnvironmentFile=/opt/quantum-bot/.env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
