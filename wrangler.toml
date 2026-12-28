@@ -9,3 +9,6 @@ id = "a9fac0068d6c4950b5f4aad6016aed39"
 
 [triggers]
 crons = ["* * * * *"]
+
+[ai]
+binding = "AI"

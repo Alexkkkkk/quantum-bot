@@ -11,7 +11,7 @@ const RULES = `📜 ПРАВИЛА ЧАТА
 6. Нарушение: предупреждение → мут → бан.
 
 Новички: при входе нажмите кнопку «Я человек» — иначе бот замьютит.
-Команды: /rules /help /id /ref /top`;
+Команды: /rules /help /id /ref /top /ask /digest`;
 
 const DEFAULT_DESC =
   "Чат для общения. Правила — в закреплённом сообщении. " +
@@ -21,6 +21,10 @@ const BAD_WORDS = ["хуй", "хуе", "пизд", "ебал", "ебат", "еб
 const LINK_RE = /(https?:\/\/|www\.|t\.me\/|@[A-Za-z0-9_]{4,})/i;
 const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10, CAPTCHA_TTL = 300;
 const WARN_MUTE = [600, 3600, 86400];
+
+const BOT_USERNAME = "quantum_ii_bot";
+const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
 
 const MUTED = {
   can_send_messages: false, can_send_audios: false, can_send_documents: false,
@@ -164,6 +168,61 @@ function toSeconds(s, def = 600) {
   return Number(m[1]) * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
 }
 
+// ---------- AI LAYER (Cloudflare Workers AI) ----------
+
+async function aiRun(env, system, prompt) {
+  try {
+    const r = await env.AI.run(AI_MODEL, {
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ],
+      max_tokens: 300,
+      temperature: 0.3,
+    });
+    const out = r && (r.response || r.result);
+    return out ? String(out).trim() : null;
+  } catch (e) { console.log("AI ERR", e && e.message); return null; }
+}
+
+async function aiEnabled(env, chatId) { return (await kvGet(env, `ai:${chatId}`)) !== false; }
+
+async function aiModerate(env, chatId, user, text, msg) {
+  if (!(await aiEnabled(env, chatId))) return;
+  const minute = Math.floor(Date.now() / 60000);
+  const mk = `airate:${chatId}:${minute}`;
+  const cnt = Number((await kvGet(env, mk)) || 0);
+  if (cnt >= AI_CHECKS_PER_MIN) return;
+  await kvPut(env, mk, cnt + 1, 120);
+  const out = await aiRun(env,
+    'Ты модератор русскоязычного Telegram-чата. Оцени сообщение. Ответь ТОЛЬКО валидный JSON вида {"verdict":"ok","reason":"..."}. verdict: "ok" — нормальное общение; "spam" — реклама, ссылки, просьбы подписаться, мошенничество; "toxic" — оскорбления, травля, нецензурная брань. Грубоватое, но обычное общение — ok. reason — максимум 5 слов по-русски.',
+    `Сообщение: "${text.slice(0, 600)}"`);
+  if (!out) return;
+  const m = /\{[\s\S]*\}/.exec(out);
+  if (!m) return;
+  let v;
+  try { v = JSON.parse(m[0]); } catch { return; }
+  if (v && (v.verdict === "spam" || v.verdict === "toxic")) {
+    await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
+    await punish(env, chatId, user, `🤖 AI: ${v.reason || (v.verdict === "spam" ? "спам" : "токсичность")}`);
+  }
+}
+
+async function aiAnswer(env, chatId, user, question, replyTo) {
+  await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+  const ans = await aiRun(env,
+    "Ты QUANTUM — дружелюбный бот-администратор русскоязычного Telegram-чата. Отвечай кратко (до 4 предложений), по-русски, без markdown и без HTML-тегов. Правила чата:\n" + RULES,
+    String(question).slice(0, 800));
+  if (ans) {
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML", text: `🤖 ${esc(ans)}`,
+      ...(replyTo ? { reply_to_message_id: replyTo } : {}),
+    });
+  } else {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "🤖 AI сейчас недоступен, попробуйте позже." });
+  }
+}
+
 async function handleMessage(env, msg) {
   const chatId = msg.chat.id, user = msg.from;
   const text = msg.text || msg.caption || "";
@@ -183,7 +242,8 @@ async function handleMessage(env, msg) {
     if (cmd === "/help") {
       await tg(env, "sendMessage", { chat_id: chatId, text:
         "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
-        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем)." });
+        "AI: /ask вопрос — спросить бота, /digest — сводка обсуждения; упомяните @quantum_ii_bot или ответьте реплаем на сообщение бота — AI ответит.\n" +
+        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация вкл/выкл." });
       return;
     }
     if (cmd === "/ref") {
@@ -203,6 +263,28 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text: rows.length
         ? "🏆 Лидеры конкурса:\n" + rows.map(([u, c], i) => `${i + 1}. id${u} — ${c} приглашённых`).join("\n")
         : "Пока никого не пригласили. Команда /ref выдаст личную ссылку." });
+      return;
+    }
+    if (cmd === "/ask") {
+      if (!arg) { await tg(env, "sendMessage", { chat_id: chatId, text: "Напишите вопрос: /ask как перевести время?" }); return; }
+      await aiAnswer(env, chatId, user, arg, msg.message_id);
+      return;
+    }
+    if (cmd === "/digest") {
+      const log = (await kvGet(env, `log:${chatId}`)) || [];
+      if (log.length < 3) { await tg(env, "sendMessage", { chat_id: chatId, text: "Пока слишком тихо для сводки." }); return; }
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      const transcript = log.map((m) => `${m.u}: ${m.t}`).join("\n").slice(-4000);
+      const sum = await aiRun(env, "Сделай краткую сводку о чём сейчас говорят в чате: 3–5 пунктов, по-русски, без markdown.", transcript);
+      await tg(env, "sendMessage", { chat_id: chatId, text: sum ? "🧠 Сводка обсуждения:\n" + sum : "🤖 AI сейчас недоступен, попробуйте позже." });
+      return;
+    }
+    if (cmd === "/aion" || cmd === "/aioff") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await kvPut(env, `ai:${chatId}`, cmd === "/aion");
+      await tg(env, "sendMessage", { chat_id: chatId, text: cmd === "/aion"
+        ? "🤖 AI-модерация включена: бот сам отлавливает спам и токсичность."
+        : "🤖 AI-модерация выключена. Работают только базовые правила." });
       return;
     }
     if (["/setup", "/desc", "/title", "/warn", "/mute", "/ban", "/unmute", "/del"].includes(cmd)) {
@@ -255,7 +337,19 @@ async function handleMessage(env, msg) {
   if (hasLink || BAD_WORDS.some((w) => low.includes(w))) {
     await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
     await punish(env, chatId, user, hasLink ? "ссылки/реклама" : "мат");
+    return;
   }
+  const replied = msg.reply_to_message && msg.reply_to_message.from;
+  if (low.includes("@" + BOT_USERNAME) || (replied && replied.is_bot && text.length > 3)) {
+    await aiAnswer(env, chatId, user, text.replace(new RegExp("@" + BOT_USERNAME + "\\b", "ig"), "").trim(), msg.message_id);
+    return;
+  }
+  const logKey = `log:${chatId}`;
+  const log = (await kvGet(env, logKey)) || [];
+  log.push({ u: user.first_name || "участник", t: text.slice(0, 200), ts: now });
+  while (log.length > LOG_MAX) log.shift();
+  await kvPut(env, logKey, log, 86400);
+  if (text.length >= AI_CHECK_MINLEN) await aiModerate(env, chatId, user, text, msg);
 }
 
 async function handleUpdate(env, u) {
