@@ -11,7 +11,7 @@ const RULES = `📜 ПРАВИЛА ЧАТА
 6. Нарушение: предупреждение → мут → бан.
 
 Новички: при входе нажмите кнопку «Я человек» — иначе бот замьютит.
-Команды: /rules /help /id /ref /top /ask /digest`;
+Команды: /rules /help /id /ref /top /ask /digest /promo`;
 
 const DEFAULT_DESC =
   "Чат для общения. Правила — в закреплённом сообщении. " +
@@ -120,6 +120,9 @@ async function onCallback(env, cq) {
   await tg(env, "restrictChatMember", { chat_id: chatId, user_id: uid, permissions: FREE });
   await tg(env, "deleteMessage", { chat_id: chatId, message_id: cq.message.message_id });
   await env.STATE.delete(`pending:${chatId}:${uid}`);
+  await tg(env, "sendMessage", { chat_id: chatId,
+    text: "🎉 Доступ открыт! Позови друзей: /ref — твоя личная ссылка, за каждого друга балл. Топ-3 — призы! /top",
+    reply_markup: { inline_keyboard: [[{ text: "📨 Позвать друга", switch_inline_query: "Залетай в наш чат — живо, весело и с AI-админом! " }]] } });
 }
 
 async function setupChat(env, chatId, byId) {
@@ -250,8 +253,10 @@ async function handleMessage(env, msg) {
       const link = await personalLink(env, chatId, user.id);
       if (link) {
         const refs = (await kvGet(env, `refs:${chatId}`)) || {};
+        const n = refs[user.id] || 0;
         await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
-          text: `🔗 ${mention(user)}, ваша личная ссылка для конкурса:\n${link}\nПриглашено: ${refs[user.id] || 0}. Таблица лидеров — /top` });
+          text: `🔗 ${mention(user)}, ваша личная ссылка:\n${esc(link)}\n\n🎯 Приглашено: ${n}. Призы: 3 — закреп-приветствие, 5 — VIP-статус, 10 — приз от админов!\nТаблица лидеров — /top`,
+          reply_markup: { inline_keyboard: [[{ text: "📨 Позвать друга", switch_inline_query: "Залетай в наш чат — живо, весело и с AI-админом! " }]] } });
       } else {
         await tg(env, "sendMessage", { chat_id: chatId, text: "Не смог создать ссылку: нужно право «Приглашать участников» у бота." });
       }
@@ -260,9 +265,10 @@ async function handleMessage(env, msg) {
     if (cmd === "/top") {
       const refs = (await kvGet(env, `refs:${chatId}`)) || {};
       const rows = Object.entries(refs).sort((a, b) => b[1] - a[1]).slice(0, 10);
+      const medals = ["🥇", "🥈", "🥉"];
       await tg(env, "sendMessage", { chat_id: chatId, text: rows.length
-        ? "🏆 Лидеры конкурса:\n" + rows.map(([u, c], i) => `${i + 1}. id${u} — ${c} приглашённых`).join("\n")
-        : "Пока никого не пригласили. Команда /ref выдаст личную ссылку." });
+        ? "🏆 ЛИДЕРЫ КОНКУРСА\n" + rows.map(([u, c], i) => `${medals[i] || `${i + 1}.`} id${u} — ${c} 🎯`).join("\n") + "\n\nПризы на рубежах 3/5/10 приглашённых. Ссылка — /ref"
+        : "🔥 Конкурс открыт! /ref выдаёт личную ссылку: за каждого друга — балл, топ-3 получают призы!" });
       return;
     }
     if (cmd === "/ask") {
@@ -277,6 +283,15 @@ async function handleMessage(env, msg) {
       const transcript = log.map((m) => `${m.u}: ${m.t}`).join("\n").slice(-4000);
       const sum = await aiRun(env, "Сделай краткую сводку о чём сейчас говорят в чате: 3–5 пунктов, по-русски, без markdown.", transcript);
       await tg(env, "sendMessage", { chat_id: chatId, text: sum ? "🧠 Сводка обсуждения:\n" + sum : "🤖 AI сейчас недоступен, попробуйте позже." });
+      return;
+    }
+    if (cmd === "/promo") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      const post = await aiRun(env,
+        'Напиши энергичный промо-пост для Telegram-чата' + (arg ? ' по теме: "' + arg.slice(0, 200) + '"' : "") + '. До 400 знаков, по-русски, с эмодзи, с призывом позвать друзей по личной ссылке (/ref). Без markdown.',
+        RULES);
+      await tg(env, "sendMessage", { chat_id: chatId, text: post || "🔥 Залетай в чат! Позови друзей: /ref — личная ссылка, /top — лидеры конкурса." });
       return;
     }
     if (cmd === "/aion" || cmd === "/aioff") {
@@ -333,6 +348,7 @@ async function handleMessage(env, msg) {
     return;
   }
   const low = text.toLowerCase();
+  await env.STATE.put(`chat:${chatId}`, "1");
   const hasLink = LINK_RE.test(text);
   if (hasLink || BAD_WORDS.some((w) => low.includes(w))) {
     await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
@@ -369,10 +385,12 @@ async function handleUpdate(env, u) {
       const ref = link ? map[link] : null;
       if (ref && Number(ref) !== newbie.id && !newbie.is_bot) {
         const refs = (await kvGet(env, `refs:${cid}`)) || {};
-        refs[ref] = (Number(refs[ref]) || 0) + 1;
+        const before = Number(refs[ref]) || 0;
+        refs[ref] = before + 1;
         await kvPut(env, `refs:${cid}`, refs);
+        const ms = { 3: "3 приглашённых — персональное закреп-приветствие!", 5: "5 приглашённых — VIP-статус в чате!", 10: "10 приглашённых — приз от админов! 🏆" }[refs[ref]];
         await tg(env, "sendMessage", { chat_id: cid, parse_mode: "HTML",
-          text: `🎁 +1 балл: ${mention(newbie)} пришёл по личной ссылке. У пригласившего теперь ${refs[ref]}.` });
+          text: `🎁 +1 балл: ${mention(newbie)} пришёл по личной ссылке — всего ${refs[ref]}.${ms ? `\n🎉 РУБЕЖ! ${ms}` : ""}` });
       }
       await onJoin(env, cid, newbie);
     }
@@ -397,6 +415,28 @@ async function checkCaptcha(env) {
   } while (cursor);
 }
 
+async function weeklyPromo(env) {
+  const d = new Date();
+  if (d.getUTCDay() !== 1 || d.getUTCHours() !== 12) return;
+  const week = d.toISOString().slice(0, 10);
+  let cursor;
+  do {
+    const res = await env.STATE.list({ prefix: "chat:", cursor });
+    for (const k of res.keys) {
+      const chatId = Number(k.name.split(":")[1]);
+      const wk = `promo:week:${chatId}`;
+      if ((await kvGet(env, wk)) === week) continue;
+      const refs = (await kvGet(env, `refs:${chatId}`)) || {};
+      const rows = Object.entries(refs).sort((a, b) => b[1] - a[1]).slice(0, 3);
+      await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
+        text: "🔥 Конкурс продолжается! /ref — личная ссылка, /top — таблица лидеров. Призы на рубежах 3/5/10!" +
+          (rows.length ? "\n🥇 Текущие лидеры: " + rows.map(([u, c]) => `id${u} (${c})`).join(", ") : "") });
+      await kvPut(env, wk, week);
+    }
+    cursor = res.list_complete ? null : res.cursor;
+  } while (cursor);
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "GET") {
@@ -412,6 +452,9 @@ export default {
     return Response.json({ ok: true });
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(checkCaptcha(env).catch((e) => console.log("cron error", e && e.stack)));
+    ctx.waitUntil(Promise.all([
+      checkCaptcha(env),
+      weeklyPromo(env),
+    ]).catch((e) => console.log("cron error", e && e.stack)));
   },
 };
