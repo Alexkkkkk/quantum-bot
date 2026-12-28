@@ -177,6 +177,21 @@ async function aiRun(env, system, prompt, maxTokens = 300) {
   } catch (e) { console.log("AI ERR", e && e.message); return null; }
 }
 
+
+const AI_LAYER_PROMPTS = {
+  marketing: "Ты маркетолог сообщества QUANTUM. Создавай честный органический контент без обещаний доходности, роста цены, гарантированных результатов, выдуманных цифр, партнёрств и искусственной срочности. Учитывай, что рекламный бюджет равен нулю.",
+  analytics: "Ты аналитик сообщества. Анализируй только переданные агрегаты и сообщения. Не придумывай метрики, участников, охваты или конверсии. Если данных недостаточно, прямо скажи об этом и предложи измеримый следующий шаг.",
+  support: "Ты помощник сообщества QUANTUM. Отвечай дружелюбно и кратко. Не запрашивай пароли, seed-фразы, приватные ключи или коды подтверждения. Не выдавай себя за сотрудника проекта.",
+  token: "Ты информационный помощник по QUANCORE ($QC) и TON. Используй только известные вводные. Не выдумывай цену, ликвидность, объём, капитализацию, листинг или доходность. Не давай персональных инвестиционных рекомендаций и предупреждай о рисках.",
+  developer: "Ты технический помощник проекта QUANTUM на Cloudflare Workers. Предлагай конкретные безопасные решения, тесты и диагностику. Не утверждай, что изменил код или запустил деплой, если это не было выполнено."
+};
+
+async function runAiLayer(env, layer, prompt) {
+  const system = AI_LAYER_PROMPTS[layer];
+  if (!system) return null;
+  return aiRun(env, system + "\\nОтвечай по-русски, структурированно и кратко.", String(prompt).slice(0, 3000), 650);
+}
+
 async function aiEnabled(env, chatId) { return (await kvGet(env, `ai:${chatId}`)) !== false; }
 
 async function aiModerate(env, chatId, user, text, msg) {
@@ -248,7 +263,7 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text:
         "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
         "AI: /ask вопрос — спросить бота, /digest — сводка обсуждения; упомяните @quantum_ii_bot или ответьте реплаем на сообщение бота — AI ответит.\n" +
-        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация. AI-маркетинг: /campaign тема, /campaign_preview, /campaign_publish, /campaign_cancel." });
+        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация. AI-модули: /ai_status, /ai_marketing, /ai_analytics, /ai_support, /ai_token, /ai_dev. Маркетинговая кампания: /campaign тема, /campaign_preview, /campaign_publish, /campaign_cancel." });
       return;
     }
     if (cmd === "/ref") {
@@ -271,6 +286,39 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text: rows.length
         ? "🏆 ЛИДЕРЫ КОНКУРСА\n" + rows.map(([u, c], i) => `${medals[i] || `${i + 1}.`} id${u} — ${c} 🎯`).join("\n") + "\n\nПризы на рубежах 3/5/10 приглашённых. Ссылка — /ref"
         : "🔥 Конкурс открыт! /ref выдаёт личную ссылку: за каждого друга — балл, топ-3 получают призы!" });
+      return;
+    }
+    if (cmd === "/ai_status") {
+      if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
+      await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 QUANTUM AI CORE\\nАктивные модули: Marketing, Analytics, Support, Token Info, Developer.\\nSecurity: текущая AI-модерация.\\nАвтопубликация и торговые действия отключены." });
+      return;
+    }
+    const aiLayerCommands = {
+      "/ai_marketing": "marketing", "/ai_analytics": "analytics",
+      "/ai_support": "support", "/ai_token": "token", "/ai_dev": "developer"
+    };
+    if (aiLayerCommands[cmd]) {
+      const layer = aiLayerCommands[cmd];
+      if (layer !== "support" && !(await isAdmin(env, chatId, user.id))) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Этот AI-модуль доступен только администраторам." }); return;
+      }
+      if (!arg) {
+        const examples = { marketing: "/ai_marketing подготовь пост о развитии сообщества", analytics: "/ai_analytics оцени активность по последним сообщениям", support: "/ai_support как работает бот?", token: "/ai_token объясни, что известно о QUANCORE", developer: "/ai_dev предложи план тестирования Worker" };
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Укажите задачу. Пример: " + examples[layer] }); return;
+      }
+      if (!(await allowAiRequest(env, chatId, user.id, layer === "support" ? 4 : 3))) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Лимит AI-запросов. Попробуйте через минуту." }); return;
+      }
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      let context = arg;
+      if (layer === "analytics") {
+        const log = (await kvGet(env, `log:${chatId}`)) || [];
+        context = "Доступный журнал сообщений (неполный):\\n" + log.slice(-40).map(m => `${m.u}: ${m.t}`).join("\\n") + "\\nЗадача: " + arg;
+      } else if (layer === "token") {
+        context = "Известно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Реального источника цены/объёмов в этом запросе нет. Задача: " + arg;
+      }
+      const answer = await runAiLayer(env, layer, context);
+      await tg(env, "sendMessage", { chat_id: chatId, text: answer ? "🧠 " + answer.slice(0, 3800) : "AI-модуль временно недоступен." });
       return;
     }
     if (cmd === "/ask") {
