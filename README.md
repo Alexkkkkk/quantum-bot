@@ -80,3 +80,15 @@
 - `f99f568` Автообновление из хаба: расписание 6ч + пропуск без коммитов
 - `ffadaa5` Раскрутка: share-кнопка, призы 3/5/10, медали /top, /promo, еженедельный пост
 - `e3d6fb8` Команда /token: живые данные QUANCORE из TON + токен в постах
+
+
+## AI marketing assistant
+
+Admins can generate campaign drafts with the existing Cloudflare Workers AI binding:
+
+- `/campaign <brief>` — generate Telegram and X copy, a short-video script, and a call to action.
+- `/campaign_preview` — inspect the saved draft.
+- `/campaign_publish` — publish only the Telegram version to the current group after admin approval.
+- `/campaign_cancel` — discard the draft.
+
+Drafts expire after 24 hours and are not published automatically. Generation is rate-limited. Prompts prohibit fabricated metrics, partnerships, price predictions, and promises of investment returns. X/video content is provided as copy for manual review and publishing; this Worker does not post to external social networks.
