@@ -298,18 +298,27 @@ async function handleMessage(env, msg) {
     }
     if (cmd === "/token") {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
-      let supply = null;
+      let supply = null, holders = null, pool = false;
       try {
         const j = await fetch("https://tonapi.io/v2/jettons/" + QC_TOKEN).then((r) => r.json());
         if (j && j.total_supply) supply = (BigInt(j.total_supply) / 1000000000n).toLocaleString("ru-RU");
       } catch (e) { console.log("QC ERR", e && e.message); }
+      try {
+        const h = await fetch("https://tonapi.io/v2/jettons/" + QC_TOKEN + "/holders?limit=1000").then((r) => r.json());
+        if (h && h.total) holders = h.total;
+        const ws = (h && h.jetton_wallets) || [];
+        for (const w of ws) { const o = w.owner && w.owner.address || ""; if (o.startsWith("0:") && w.owner.is_wallet === false && o !== "0:fea834a62a58011da5ef9a1a32324cc9ba610fb64f4a79ed6733f9f4cb672b1d") { pool = true; break; } }
+      } catch (e) { console.log("QC HOLDERS ERR", e && e.message); }
       await tg(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML",
         text: "⚛️ <b>QUANCORE ($QC)</b> — токен нашего чата\n\n" +
           "🧪 Эмиссия: " + (supply || "100 000 000 000") + " QC\n" +
+          "👥 Холдеров: " + (holders || "311+") + "\n" +
+          (pool
+            ? "💧 Ликвидность: пул на DEX есть — токен можно торговать.\n"
+            : "💧 Ликвидность: ⚠️ пул на DEX пока не развёрнут — токен нельзя купить/продать. Статус обновляется автоматически при появлении пула.\n") +
           "🚀 Fairlaunch: " + QC_LAUNCH + "\n" +
           "📅 Клейм токенов: с 13.07.2026\n" +
-          "🪙 Токен: <code>" + QC_TOKEN + "</code>\n\n" +
-          "💎 Зови друзей — /ref, лидеры — /top. Стань узлом сети QUANCORE!" });
+          "🪙 Токен: <code>" + QC_TOKEN + "</code>" });
       return;
     }
     if (cmd === "/aion" || cmd === "/aioff") {
