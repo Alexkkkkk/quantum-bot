@@ -460,9 +460,16 @@ function qcTradeSide(t) {
 }
 function qcFormatAmount(value, decimals = 9) {
   if (value === undefined || value === null) return null;
-  const n = Number(value); if (!Number.isFinite(n)) return null;
-  const amount = Math.abs(n) > 1e12 ? n / (10 ** decimals) : n;
-  return amount.toLocaleString("en-US", { maximumFractionDigits: 3 });
+  const raw = String(value);
+  if (/^-?\\d+$/.test(raw)) {
+    try {
+      const n = BigInt(raw), base = 10n ** BigInt(decimals);
+      const whole = n / base, fraction = (n % base).toString().padStart(decimals, "0").slice(0, 3);
+      return whole.toLocaleString("en-US") + (fraction.replace(/0+$/, "") ? "." + fraction.replace(/0+$/, "") : "");
+    } catch { return raw; }
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: 3 }) : null;
 }
 async function qcJson(url) {
   const r = await fetch(url, { headers: { "accept": "application/json" } });
