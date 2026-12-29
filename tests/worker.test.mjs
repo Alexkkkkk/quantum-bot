@@ -131,6 +131,38 @@ async function withTelegramMock(handler, run) {
   try { await run(calls); } finally { globalThis.fetch = originalFetch; }
 }
 
+test("marketing commands include non-investment and token-status safeguards", async () => {
+  const state = mockState();
+  const prompts = [];
+  await withTelegramMock(async (method) => {
+    if (method === "getChatMember") return { ok: true, result: { status: "administrator" } };
+    return { ok: true, result: { message_id: 1 } };
+  }, async () => {
+    const env = {
+      TELEGRAM_BOT_TOKEN: "test",
+      STATE: state,
+      AI: { run: async (_model, input) => {
+        prompts.push(input.messages[0].content);
+        return { response: "TELEGRAM:\nCommunity update\n\nX:\nUpdate\nVIDEO:\nScene\nCTA:\nJoin" };
+      } },
+    };
+    for (const command of ["/promo QUANCORE update", "/campaign QUANCORE update"]) {
+      await worker.handleMessage(env, {
+        chat: { id: -1005, type: "supergroup" },
+        from: { id: 40, first_name: "Admin" },
+        text: command,
+        message_id: 100,
+      });
+    }
+  });
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt, /Не обещай доходность/);
+    assert.match(prompt, /Не призывай покупать/);
+  }
+  assert.match(prompts[1], /статус ликвидности.*/token/);
+});
+
 test("AI moderation checks short non-empty messages", async () => {
   const state = mockState();
   const aiCalls = [];
