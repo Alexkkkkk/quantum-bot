@@ -17,7 +17,7 @@
 3. DeDust: команды `/qcalerts_on` и `/qcalerts_off`, минутный polling и дедупликация уведомлений.
 4. CI: 12 Node.js unit-тестов, проверка синтаксиса Worker, legacy Python compile и сканирование токенов.
 5. Deploy: синхронизация секретов до публикации Worker; scheduled deployment каждые 6 часов.
-6. После следующего деплоя workflow дополнительно проверит Worker health endpoint, авторизацию Telegram Bot API и адрес webhook.
+6. Production deploy workflow выполняет smoke tests: Worker health endpoint, авторизация Telegram Bot API и адрес webhook. Последняя зафиксированная проверка завершилась успешно; pending Telegram updates — 0.
 
 ## Что проверить в Telegram
 
