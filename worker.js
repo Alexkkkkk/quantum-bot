@@ -23,7 +23,8 @@ const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10;
 const WARN_MUTE = [600, 3600];
 
 const BOT_USERNAME = "quantum_ii_bot";
-const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const AI_FALLBACK_MODEL = "@cf/qwen/qwen3.8-27b";
 const QC_TOKEN = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
 const QC_LAUNCH = "https://tonraffles.app/jetton/fairlaunch/QC";
 const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
@@ -183,20 +184,32 @@ function extractTelegramPost(content) {
 // ---------- AI LAYER (Cloudflare Workers AI) ----------
 
 async function aiRun(env, system, prompt, maxTokens = 300) {
+  const input = {
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: prompt },
+    ],
+    max_tokens: maxTokens,
+    temperature: 0.3,
+  };
+  const extract = (result) => {
+    const output = result && (result.response || result.result || (result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content));
+    return output ? String(output).trim() : null;
+  };
   try {
-    const r = await env.AI.run(AI_MODEL, {
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
-      max_tokens: maxTokens,
-      temperature: 0.3,
-    });
-    const out = r && (r.response || r.result);
-    return out ? String(out).trim() : null;
-  } catch (e) { console.log("AI ERR", e && e.message); return null; }
+    return extract(await env.AI.run(AI_MODEL, input));
+  } catch (error) {
+    const message = String(error && error.message || error);
+    console.log("AI PRIMARY ERR", AI_MODEL, message);
+    if (!/(?:410|5028|deprecated|unknown model|model not found)/i.test(message)) return null;
+    try {
+      return extract(await env.AI.run(AI_FALLBACK_MODEL, input));
+    } catch (fallbackError) {
+      console.log("AI FALLBACK ERR", AI_FALLBACK_MODEL, fallbackError && fallbackError.message);
+      return null;
+    }
+  }
 }
-
 
 const AI_LAYER_PROMPTS = {
   marketing: "Ты маркетолог сообщества QUANTUM. Создавай честный органический контент без обещаний доходности, роста цены, гарантированных результатов, выдуманных цифр, партнёрств и искусственной срочности. Учитывай, что рекламный бюджет равен нулю.",
@@ -795,6 +808,6 @@ export default {
 };
 
 
-export { toSeconds, parseBotCommand, extractTelegramPost, esc };
+export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun };
 
 export { qcFormatAmount, qcTradeSide, qcTradeId, qcPoolAddress, normalizeTonAddress, qcTradeTimestamp };
