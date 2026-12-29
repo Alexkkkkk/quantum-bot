@@ -190,3 +190,15 @@ test("failed description update does not persist a false success", async () => {
     assert.match(notice, /Не удалось изменить описание/);
   });
 });
+
+
+test("AI layer system prompt separates instructions with a real newline", async () => {
+  let systemPrompt = "";
+  const env = { AI: { run: async (_model, input) => {
+    systemPrompt = input.messages[0].content;
+    return { response: "ok" };
+  } } };
+  assert.equal(await worker.runAiLayer(env, "support", "test prompt"), "ok");
+  assert.match(systemPrompt, /Не выдавай себя за сотрудника проекта\.\nОтвечай по-русски/);
+  assert.doesNotMatch(systemPrompt, /\\nОтвечай по-русски/);
+});
