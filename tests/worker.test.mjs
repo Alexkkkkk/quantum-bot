@@ -73,3 +73,36 @@ test("trade identifiers and timestamps tolerate supported API representations", 
   assert.equal(worker.qcTradeTimestamp({ timestamp: 1700000000 }), 1700000000000);
   assert.equal(worker.qcTradeTimestamp({ created_at: "not-a-date" }), null);
 });
+
+test("AI runner uses the current primary model and extracts text responses", async () => {
+  const calls = [];
+  const env = { AI: { run: async (model, input) => {
+    calls.push({ model, input });
+    return { response: "  model response  " };
+  } } };
+  assert.equal(await worker.aiRun(env, "system", "prompt", 120), "model response");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, "@cf/google/gemma-4-26b-a4b-it");
+  assert.equal(calls[0].input.max_tokens, 120);
+});
+
+test("AI runner falls back only for a retired or unavailable model", async () => {
+  const calls = [];
+  const env = { AI: { run: async (model) => {
+    calls.push(model);
+    if (calls.length === 1) throw new Error("HTTP 410 model deprecated (5028)");
+    return { choices: [{ message: { content: "fallback response" } }] };
+  } } };
+  assert.equal(await worker.aiRun(env, "system", "prompt"), "fallback response");
+  assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"]);
+});
+
+test("AI runner does not spend on a fallback after transient primary errors", async () => {
+  const calls = [];
+  const env = { AI: { run: async (model) => {
+    calls.push(model);
+    throw new Error("temporary network timeout");
+  } } };
+  assert.equal(await worker.aiRun(env, "system", "prompt"), null);
+  assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it"]);
+});
