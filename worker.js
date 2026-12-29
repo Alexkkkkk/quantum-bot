@@ -92,7 +92,7 @@ async function punish(env, chatId, user, reason) {
     await env.STATE.put(key, String(n));
     await tg(env, "sendMessage", {
       chat_id: chatId, parse_mode: "HTML",
-      text: `⚠️ ${mention(user)}, предупреждение ${n}/${WARN_MUTE.length}: ${reason}. Мут ${Math.round(WARN_MUTE[n - 1] / 60)} мин.`,
+      text: `⚠️ ${mention(user)}, предупреждение ${n}/${WARN_MUTE.length}: ${esc(reason)}. Мут ${Math.round(WARN_MUTE[n - 1] / 60)} мин.`,
     });
     return true;
   }
@@ -180,7 +180,9 @@ function parseBotCommand(text) {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) return null;
   const [head, ...rest] = trimmed.split(/\s+/);
-  const cmd = head.split("@")[0].toLowerCase();
+  const [rawCommand, targetBot] = head.split("@");
+  if (targetBot && targetBot.toLowerCase() !== BOT_USERNAME.toLowerCase()) return null;
+  const cmd = rawCommand.toLowerCase();
   if (!/^\/[a-z0-9_]+$/.test(cmd)) return null;
   return { cmd, arg: rest.join(" ").trim() };
 }
@@ -203,11 +205,25 @@ async function aiRun(env, system, prompt, maxTokens = 300) {
     temperature: 0.3,
   };
   const extract = (result) => {
-    const output = result && (result.response || result.result || (result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content));
-    return output ? String(output).trim() : null;
+    if (!result || result.success === false || (Array.isArray(result.errors) && result.errors.length)) return null;
+    const nested = result.result && typeof result.result === "object" ? result.result : null;
+    const output = result.response ?? (typeof result.result === "string" ? result.result : nested && nested.response) ??
+      (result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content);
+    return typeof output === "string" && output.trim() ? output.trim() : null;
+  };
+  const unavailableError = (result) => {
+    const errors = Array.isArray(result && result.errors)
+      ? result.errors.map((item) => [item.code, item.message].filter(Boolean).join(" ")).join(" ")
+      : "";
+    return String(errors || (result && (result.error || result.message)) || "");
   };
   try {
-    return extract(await env.AI.run(AI_MODEL, input));
+    const primary = await env.AI.run(AI_MODEL, input);
+    const primaryText = extract(primary);
+    if (primaryText) return primaryText;
+    const message = unavailableError(primary);
+    if (!/(?:410|5028|deprecated|unknown model|model not found)/i.test(message)) return null;
+    throw new Error(message || "Primary model unavailable");
   } catch (error) {
     const message = String(error && error.message || error);
     console.log("AI PRIMARY ERR", AI_MODEL, message);
