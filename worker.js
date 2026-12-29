@@ -155,7 +155,7 @@ async function personalLink(env, chatId, userId) {
 }
 
 function toSeconds(s, def = 600) {
-  const m = /^(\\d+)([mhd]?)$/.exec((s || "").trim());
+  const m = /^(\d+)([mhd]?)$/.exec((s || "").trim());
   if (!m) return def;
   const amount = Number(m[1]);
   if (!Number.isSafeInteger(amount) || amount < 1) return def;
@@ -168,15 +168,15 @@ function parseBotCommand(text) {
   if (typeof text !== "string") return null;
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) return null;
-  const [head, ...rest] = trimmed.split(/\\s+/);
+  const [head, ...rest] = trimmed.split(/\s+/);
   const cmd = head.split("@")[0].toLowerCase();
-  if (!/^\\/[a-z0-9_]+$/.test(cmd)) return null;
+  if (!/^\/[a-z0-9_]+$/.test(cmd)) return null;
   return { cmd, arg: rest.join(" ").trim() };
 }
 
 function extractTelegramPost(content) {
   if (typeof content !== "string") return "";
-  const match = /TELEGRAM\\s*[:：-]\\s*([\\s\\S]*?)(?=\\n\\s*(?:X|VIDEO|CTA)\\s*[:：-]|$)/i.exec(content);
+  const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(content);
   return (match ? match[1] : content).trim();
 }
 
