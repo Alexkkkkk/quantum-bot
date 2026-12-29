@@ -45,3 +45,31 @@ test("HTML escaping protects user-controlled text", () => {
   assert.equal(worker.esc("<script a='b'>&"), "&lt;script a='b'&gt;&amp;");
   assert.equal(worker.esc(null), "");
 });
+
+test("TON friendly address normalizes to its raw account address", () => {
+  assert.equal(
+    worker.normalizeTonAddress("EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda"),
+    "0:92013dcd875466a35cdfc3af2191bf13711d209f1a723392d6fa868aceec6d6d",
+  );
+});
+
+test("DeDust trade direction is determined from the QC asset side", () => {
+  const qc = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
+  assert.equal(worker.qcTradeSide({ asset_in: "native", asset_out: { address: qc } }), "buy");
+  assert.equal(worker.qcTradeSide({ asset_in: { address: qc }, asset_out: "native" }), "sell");
+  assert.equal(worker.qcTradeSide({ asset_in: "native", asset_out: "native" }), null);
+});
+
+test("DeDust amounts are converted from base units without floating point loss", () => {
+  assert.equal(worker.qcFormatAmount("1500000000"), "1.5");
+  assert.equal(worker.qcFormatAmount("1234567890"), "1.234");
+  assert.equal(worker.qcFormatAmount("0"), "0");
+  assert.equal(worker.qcFormatAmount(null), null);
+});
+
+test("trade identifiers and timestamps tolerate supported API representations", () => {
+  assert.equal(worker.qcTradeId({ lt: 12345 }), "12345");
+  assert.equal(worker.qcTradeId({ hash: "abc" }), "abc");
+  assert.equal(worker.qcTradeTimestamp({ timestamp: 1700000000 }), 1700000000000);
+  assert.equal(worker.qcTradeTimestamp({ created_at: "not-a-date" }), null);
+});
