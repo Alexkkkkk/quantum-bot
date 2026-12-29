@@ -199,6 +199,6 @@ test("AI layer system prompt separates instructions with a real newline", async 
     return { response: "ok" };
   } } };
   assert.equal(await worker.runAiLayer(env, "support", "test prompt"), "ok");
-  assert.match(systemPrompt, /support[\\s\\S]*\\nОтвечай по-русски/);
-  assert.doesNotMatch(systemPrompt, /\\\\nОтвечай по-русски/);
+  assert.match(systemPrompt, /support[\s\S]*\nОтвечай по-русски/);
+  assert.doesNotMatch(systemPrompt, /\\nОтвечай по-русски/);
 });
