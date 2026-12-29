@@ -82,7 +82,7 @@ test("AI runner uses the current primary model and extracts text responses", asy
   } } };
   assert.equal(await worker.aiRun(env, "system", "prompt", 120), "model response");
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].model, "@cf/google/gemma-4-26b-a4b-it");
+  assert.equal(calls[0].model, "@cf/qwen/qwen3.8-27b");
   assert.equal(calls[0].input.max_tokens, 120);
 });
 
@@ -94,7 +94,7 @@ test("AI runner falls back only for a retired or unavailable model", async () =>
     return { choices: [{ message: { content: "fallback response" } }] };
   } } };
   assert.equal(await worker.aiRun(env, "system", "prompt"), "fallback response");
-  assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"]);
+  assert.deepEqual(calls, ["@cf/qwen/qwen3.8-27b", "@cf/google/gemma-4-26b-a4b-it"]);
 });
 
 test("AI runner does not spend on a fallback after transient primary errors", async () => {
@@ -104,7 +104,7 @@ test("AI runner does not spend on a fallback after transient primary errors", as
     throw new Error("temporary network timeout");
   } } };
   assert.equal(await worker.aiRun(env, "system", "prompt"), null);
-  assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it"]);
+  assert.deepEqual(calls, ["@cf/qwen/qwen3.8-27b"]);
 });
 
 
