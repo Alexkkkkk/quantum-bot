@@ -232,7 +232,7 @@ const AI_LAYER_PROMPTS = {
 async function runAiLayer(env, layer, prompt) {
   const system = AI_LAYER_PROMPTS[layer];
   if (!system) return null;
-  return aiRun(env, system + "\\nОтвечай по-русски, структурированно и кратко.", String(prompt).slice(0, 3000), 650);
+  return aiRun(env, system + "\nОтвечай по-русски, структурированно и кратко.", String(prompt).slice(0, 3000), 650);
 }
 
 async function aiEnabled(env, chatId) { return (await kvGet(env, `ai:${chatId}`)) !== false; }
@@ -833,6 +833,6 @@ export default {
 };
 
 
-export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun, handleMessage };
+export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun, runAiLayer, handleMessage };
 
 export { qcFormatAmount, qcTradeSide, qcTradeId, qcPoolAddress, normalizeTonAddress, qcTradeTimestamp };
