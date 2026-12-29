@@ -131,6 +131,36 @@ async function withTelegramMock(handler, run) {
   try { await run(calls); } finally { globalThis.fetch = originalFetch; }
 }
 
+test("AI moderation checks short non-empty messages", async () => {
+  const state = mockState();
+  const aiCalls = [];
+  await withTelegramMock(async (method) => {
+    if (method === "getChatMember") return { ok: true, result: { status: "member" } };
+    if (method === "deleteMessage") return { ok: true, result: true };
+    if (method === "restrictChatMember") return { ok: true, result: true };
+    return { ok: true, result: { message_id: 1 } };
+  }, async (calls) => {
+    const env = {
+      TELEGRAM_BOT_TOKEN: "test",
+      STATE: state,
+      AI: { run: async (_model, input) => {
+        aiCalls.push(input.messages[1].content);
+        return { response: JSON.stringify({ verdict: "spam", reason: "реклама" }) };
+      } },
+    };
+    await worker.handleMessage(env, {
+      chat: { id: -1004, type: "supergroup" },
+      from: { id: 30, first_name: "Member" },
+      text: "buy?",
+      message_id: 99,
+    });
+    assert.equal(aiCalls.length, 1);
+    assert.match(aiCalls[0], /buy\?/);
+    assert.ok(calls.some(c => c.method === "deleteMessage" && c.payload.message_id === 99));
+    assert.equal(await state.get("warn:-1004:30"), "1");
+  });
+});
+
 test("failed mute does not claim success or increment warnings", async () => {
   const state = mockState();
   await withTelegramMock(async (method) => {

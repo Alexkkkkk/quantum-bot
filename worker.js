@@ -27,7 +27,7 @@ const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const AI_FALLBACK_MODEL = "@cf/qwen/qwen3.8-27b";
 const QC_TOKEN = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
 const QC_LAUNCH = "https://tonraffles.app/jetton/fairlaunch/QC";
-const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
+const AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
 
 const MUTED = {
   can_send_messages: false, can_send_audios: false, can_send_documents: false,
@@ -555,7 +555,7 @@ async function handleMessage(env, msg) {
   log.push({ u: user.first_name || "участник", t: text.slice(0, 200), ts: now });
   while (log.length > LOG_MAX) log.shift();
   await kvPut(env, logKey, log, 86400);
-  if (text.length >= AI_CHECK_MINLEN) await aiModerate(env, chatId, user, text, msg);
+  if (text.trim()) await aiModerate(env, chatId, user, text, msg);
 }
 
 async function handleUpdate(env, u) {

@@ -315,4 +315,9 @@ def main():
         check_captcha()
         time.sleep(1)
 
-main()
+if __name__ == "__main__":
+    if os.getenv("QUANTUM_ENABLE_LEGACY_POLLING") != "1":
+        raise SystemExit(
+            "Legacy long polling is disabled. Production runs worker.js on Cloudflare Workers."
+        )
+    main()

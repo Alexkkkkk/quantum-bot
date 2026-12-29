@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -41,9 +43,7 @@ jobs:
           python -m py_compile bot.py
           pip install -r requirements.txt
 
-      - name: Secrets check
-        run: |
-          if grep -rnE '[0-9]{8,}:[A-Za-z0-9_-]{30,}' --include='*.py' --include='*.js' . ; then
-            echo "Найден токен в коде!"
-            exit 1
-          fi
+      - name: Scan repository and full Git history for secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
