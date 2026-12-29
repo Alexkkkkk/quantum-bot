@@ -177,7 +177,7 @@ function parseBotCommand(text) {
 function extractTelegramPost(content) {
   if (typeof content !== "string") return "";
   const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(content);
-  return (match ? match[1] : content).trim();
+  return match ? match[1].trim() : "";
 }
 
 // ---------- AI LAYER (Cloudflare Workers AI) ----------
