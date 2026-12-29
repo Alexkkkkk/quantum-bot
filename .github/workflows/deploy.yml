@@ -32,6 +32,11 @@ jobs:
           node --input-type=module --check < worker.js
           node --test tests/*.test.mjs
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Validate legacy Python entry point
         run: python -m py_compile bot.py
 
