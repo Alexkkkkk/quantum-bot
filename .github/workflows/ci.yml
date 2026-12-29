@@ -28,6 +28,9 @@ jobs:
       - name: Check Cloudflare Worker syntax
         run: node --input-type=module --check < worker.js
 
+      - name: Run Worker unit tests
+        run: node --test tests/*.test.mjs
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:

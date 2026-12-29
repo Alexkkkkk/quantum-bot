@@ -11,7 +11,7 @@ const RULES = `📜 ПРАВИЛА ЧАТА
 6. Нарушение: предупреждение → мут → бан.
 
 Новички могут сразу общаться. Антиспам и модерация работают автоматически.
-Команды: /rules /help /id /ref /top /ask /digest /promo /token`;
+Команды: /rules /help /id /ref /top /ask /digest /promo /token /qcalerts_on /qcalerts_off`;
 
 const DEFAULT_DESC =
   "Чат для общения. Правила — в закреплённом сообщении. " +
@@ -23,7 +23,8 @@ const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10;
 const WARN_MUTE = [600, 3600];
 
 const BOT_USERNAME = "quantum_ii_bot";
-const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const AI_FALLBACK_MODEL = "@cf/qwen/qwen3.8-27b";
 const QC_TOKEN = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
 const QC_LAUNCH = "https://tonraffles.app/jetton/fairlaunch/QC";
 const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
@@ -157,26 +158,58 @@ async function personalLink(env, chatId, userId) {
 function toSeconds(s, def = 600) {
   const m = /^(\d+)([mhd]?)$/.exec((s || "").trim());
   if (!m) return def;
-  return Number(m[1]) * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
+  const amount = Number(m[1]);
+  if (!Number.isSafeInteger(amount) || amount < 1) return def;
+  const seconds = amount * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
+  if (!Number.isSafeInteger(seconds)) return 30 * 86400;
+  return Math.min(seconds, 30 * 86400);
+}
+
+function parseBotCommand(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return null;
+  const [head, ...rest] = trimmed.split(/\s+/);
+  const cmd = head.split("@")[0].toLowerCase();
+  if (!/^\/[a-z0-9_]+$/.test(cmd)) return null;
+  return { cmd, arg: rest.join(" ").trim() };
+}
+
+function extractTelegramPost(content) {
+  if (typeof content !== "string") return "";
+  const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(content);
+  return match ? match[1].trim() : "";
 }
 
 // ---------- AI LAYER (Cloudflare Workers AI) ----------
 
 async function aiRun(env, system, prompt, maxTokens = 300) {
+  const input = {
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: prompt },
+    ],
+    max_tokens: maxTokens,
+    temperature: 0.3,
+  };
+  const extract = (result) => {
+    const output = result && (result.response || result.result || (result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content));
+    return output ? String(output).trim() : null;
+  };
   try {
-    const r = await env.AI.run(AI_MODEL, {
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
-      max_tokens: maxTokens,
-      temperature: 0.3,
-    });
-    const out = r && (r.response || r.result);
-    return out ? String(out).trim() : null;
-  } catch (e) { console.log("AI ERR", e && e.message); return null; }
+    return extract(await env.AI.run(AI_MODEL, input));
+  } catch (error) {
+    const message = String(error && error.message || error);
+    console.log("AI PRIMARY ERR", AI_MODEL, message);
+    if (!/(?:410|5028|deprecated|unknown model|model not found)/i.test(message)) return null;
+    try {
+      return extract(await env.AI.run(AI_FALLBACK_MODEL, input));
+    } catch (fallbackError) {
+      console.log("AI FALLBACK ERR", AI_FALLBACK_MODEL, fallbackError && fallbackError.message);
+      return null;
+    }
+  }
 }
-
 
 const AI_LAYER_PROMPTS = {
   marketing: "Ты маркетолог сообщества QUANTUM. Создавай честный органический контент без обещаний доходности, роста цены, гарантированных результатов, выдуманных цифр, партнёрств и искусственной срочности. Учитывай, что рекламный бюджет равен нулю.",
@@ -253,17 +286,18 @@ async function handleMessage(env, msg) {
       : "Добавьте меня в группу и выдайте права администратора — дальше я всё настрою сам." });
     return;
   }
+  await env.STATE.put(`chat:${chatId}`, "1");
   if (text.startsWith("/")) {
-    const [head, ...rest] = text.split(" ");
-    const cmd = head.split("@")[0].toLowerCase();
-    const arg = rest.join(" ").trim();
+    const parsed = parseBotCommand(text);
+    if (!parsed) return;
+    const { cmd, arg } = parsed;
     if (cmd === "/id") { await tg(env, "sendMessage", { chat_id: chatId, text: `chat_id: ${chatId}\nuser_id: ${user.id}` }); return; }
     if (cmd === "/rules") { await tg(env, "sendMessage", { chat_id: chatId, text: RULES }); return; }
     if (cmd === "/help") {
       await tg(env, "sendMessage", { chat_id: chatId, text:
         "Команды: /rules — правила, /id — ID чата и пользователя, /ref — личная ссылка для конкурса, /top — таблица лидеров.\n" +
         "AI: /ask вопрос — спросить бота, /digest — сводка обсуждения; упомяните @quantum_ii_bot или ответьте реплаем на сообщение бота — AI ответит.\n" +
-        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация. AI-модули: /ai_status, /ai_marketing, /ai_analytics, /ai_support, /ai_token, /ai_dev. Маркетинговая кампания: /campaign тема, /campaign_preview, /campaign_publish, /campaign_cancel." });
+        "Админам: /setup, /desc текст, /title текст, /warn /mute 30m /ban /unmute /del (реплаем), /aion /aioff — AI-модерация, /qcalerts_on /qcalerts_off — уведомления о покупках $QC. AI-модули: /ai_status, /ai_marketing, /ai_analytics, /ai_support, /ai_token, /ai_dev. Маркетинговая кампания: /campaign тема, /campaign_preview, /campaign_publish, /campaign_cancel." });
       return;
     }
     if (cmd === "/ref") {
@@ -336,6 +370,14 @@ async function handleMessage(env, msg) {
       await tg(env, "sendMessage", { chat_id: chatId, text: sum ? "🧠 Сводка обсуждения:\n" + sum : "🤖 AI сейчас недоступен, попробуйте позже." });
       return;
     }
+    if (cmd === "/qcalerts_on" || cmd === "/qcalerts_off") {
+      if (!(await isAdmin(env, chatId, user.id))) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." });
+        return;
+      }
+      await qcAlerts(env, chatId, cmd === "/qcalerts_on");
+      return;
+    }
     if (cmd === "/campaign") {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
       if (!arg) { await tg(env, "sendMessage", { chat_id: chatId, text: "Укажите тему: /campaign новости QUANCORE и обновления сообщества" }); return; }
@@ -348,7 +390,7 @@ async function handleMessage(env, msg) {
       if (!campaign) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI сейчас недоступен, попробуйте позже." }); return; }
       await kvPut(env, "campaign:draft:" + chatId, { author: user.id, created: Date.now(), content: campaign }, 86400);
       const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 ЧЕРНОВИК РЕКЛАМНОЙ КАМПАНИИ QUANTUM (не опубликован)\\n\\n" + campaign.slice(0, 3500) + "\\n\\nДля публикации Telegram-версии в группе используйте /campaign_publish." });
-      if (privateSent && privateSent.ok) {
+      if (privateSent) {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа и отправлен вам в личные сообщения. Публикация только после /campaign_publish." });
       } else {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа. Просмотр: /campaign_preview. Публикация: /campaign_publish." });
@@ -366,10 +408,13 @@ async function handleMessage(env, msg) {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
       const draft = await kvGet(env, "campaign:draft:" + chatId);
       if (!draft || !draft.content) { await tg(env, "sendMessage", { chat_id: chatId, text: "Нет черновика. Создайте: /campaign тема" }); return; }
-      const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(draft.content);
-      const post = match ? match[1].trim() : draft.content.trim();
+      const post = extractTelegramPost(draft.content);
       if (!post) { await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось выделить Telegram-пост. Проверьте /campaign_preview." }); return; }
-      await tg(env, "sendMessage", { chat_id: chatId, text: post.slice(0, 3900), disable_web_page_preview: true });
+      const published = await tg(env, "sendMessage", { chat_id: chatId, text: post.slice(0, 3900), disable_web_page_preview: true });
+      if (!published) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось опубликовать пост. Черновик сохранён — попробуйте позже." });
+        return;
+      }
       await kvPut(env, "campaign:last_published:" + chatId, { at: Date.now(), by: user.id }, 2592000);
       await env.STATE.delete("campaign:draft:" + chatId);
       return;
@@ -469,7 +514,6 @@ async function handleMessage(env, msg) {
     return;
   }
   const low = text.toLowerCase();
-  await env.STATE.put(`chat:${chatId}`, "1");
   const hasLink = LINK_RE.test(text);
   if (hasLink || BAD_WORDS.some((w) => low.includes(w))) {
     await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id });
@@ -509,6 +553,218 @@ async function handleUpdate(env, u) {
 }
 
 
+// ---------- QUANCORE DEX BUY ALERTS ----------
+const QC_DEDUST_API = "https://mainnet.api.dedust.io/v2";
+const QC_ALERT_LINK = "https://dedust.io/swap";
+const QC_TON_EXPLORER = "https://tonviewer.com/transaction/";
+const QC_TOKEN_RAW = "0:92013dcd875466a35cdfc3af2191bf13711d209f1a723392d6fa868aceec6d6d";
+
+function collectObjects(value, out = [], depth = 0) {
+  if (!value || typeof value !== "object" || depth > 8) return out;
+  if (Array.isArray(value)) {
+    for (const item of value) collectObjects(item, out, depth + 1);
+  } else {
+    out.push(value);
+    for (const item of Object.values(value)) collectObjects(item, out, depth + 1);
+  }
+  return out;
+}
+
+function normalizeTonAddress(value) {
+  if (typeof value !== "string") return "";
+  let address = value.trim().replace(/^jetton:/i, "");
+  if (/^-?\d+:[0-9a-f]{64}$/i.test(address)) return address.toLowerCase();
+  try {
+    const base64 = address.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+    if (binary.length !== 36) return address;
+    const workchain = binary.charCodeAt(1) > 127 ? binary.charCodeAt(1) - 256 : binary.charCodeAt(1);
+    let hash = "";
+    for (let i = 2; i < 34; i++) hash += binary.charCodeAt(i).toString(16).padStart(2, "0");
+    return workchain + ":" + hash;
+  } catch {
+    return address;
+  }
+}
+
+function qcPoolAddress(pool) {
+  for (const key of ["address", "pool_address", "pool"]) {
+    const value = pool && pool[key];
+    if (typeof value === "string" && value.length > 30) return value;
+    if (value && typeof value === "object" && typeof value.address === "string") return value.address;
+  }
+  return null;
+}
+
+function qcTradeId(trade) {
+  for (const key of ["lt", "id", "transaction_id", "tx_hash", "hash", "query_id"]) {
+    const value = trade && trade[key];
+    if (value !== undefined && value !== null && String(value)) return String(value);
+  }
+  return null;
+}
+
+function qcAssetAddress(asset) {
+  if (typeof asset === "string") return normalizeTonAddress(asset);
+  if (!asset || typeof asset !== "object") return "";
+  const value = asset.address || asset.jetton_address || asset.root || asset.contract_address;
+  return typeof value === "string" ? normalizeTonAddress(value) : "";
+}
+
+function qcTradeSide(trade) {
+  const input = qcAssetAddress(trade.asset_in || trade.assetIn || trade.token_in || trade.token_sold || trade.from_asset || trade.asset0);
+  const output = qcAssetAddress(trade.asset_out || trade.assetOut || trade.token_out || trade.token_bought || trade.to_asset || trade.asset1);
+  if (input === QC_TOKEN_RAW) return "sell";
+  if (output === QC_TOKEN_RAW) return "buy";
+  const direction = String(trade.type || trade.side || trade.direction || "").toLowerCase();
+  const serialized = JSON.stringify(trade);
+  if (serialized.includes(QC_TOKEN) || serialized.toLowerCase().includes(QC_TOKEN_RAW)) {
+    if (direction.includes("buy")) return "buy";
+    if (direction.includes("sell")) return "sell";
+  }
+  return null;
+}
+
+function qcFormatAmount(value, decimals = 9) {
+  if (value === undefined || value === null || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
+  const raw = String(value).trim();
+  if (/^-?\d+$/.test(raw)) {
+    try {
+      const amount = BigInt(raw);
+      const base = 10n ** BigInt(decimals);
+      const negative = amount < 0n;
+      const absolute = negative ? -amount : amount;
+      const whole = absolute / base;
+      const fraction = (absolute % base).toString().padStart(decimals, "0").slice(0, 3).replace(/0+$/, "");
+      return (negative ? "-" : "") + whole.toLocaleString("en-US") + (fraction ? "." + fraction : "");
+    } catch {
+      return raw;
+    }
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toLocaleString("en-US", { maximumFractionDigits: 3 }) : null;
+}
+
+function qcTradeTimestamp(trade) {
+  const value = trade.created_at ?? trade.timestamp ?? trade.time;
+  if (value === undefined || value === null) return null;
+  const parsed = typeof value === "number"
+    ? (value < 1e12 ? value * 1000 : value)
+    : Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function qcJson(url) {
+  const response = await fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error("DeDust HTTP " + response.status);
+  return response.json();
+}
+
+async function qcAlerts(env, chatId, enabled) {
+  await kvPut(env, "qc:alerts:" + chatId, enabled);
+  await tg(env, "sendMessage", {
+    chat_id: chatId,
+    text: enabled
+      ? "🔔 Уведомления QUANCORE включены. Буду сообщать о новых покупках $QC в пулах DeDust. Первая синхронизация не рассылает историю."
+      : "🔕 Уведомления QUANCORE выключены.",
+  });
+}
+
+async function pollQcTrades(env) {
+  const chats = [];
+  let cursor;
+  do {
+    const page = await env.STATE.list({ prefix: "chat:", cursor });
+    for (const item of page.keys) {
+      const chatId = item.name.slice(5);
+      if (await kvGet(env, "qc:alerts:" + chatId)) chats.push(chatId);
+    }
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+  if (!chats.length) return;
+
+  let pools = await kvGet(env, "qc:pools");
+  const refreshedAt = await kvGet(env, "qc:pools_at");
+  if (!Array.isArray(pools) || !refreshedAt || Date.now() - refreshedAt > 300000) {
+    const data = await qcJson(QC_DEDUST_API + "/pools");
+    const unique = new Map();
+    for (const pool of collectObjects(data)) {
+      const serialized = JSON.stringify(pool);
+      if (!serialized.includes(QC_TOKEN) && !serialized.toLowerCase().includes(QC_TOKEN_RAW)) continue;
+      const address = qcPoolAddress(pool);
+      if (address) unique.set(address, address);
+    }
+    pools = [...unique.keys()].slice(0, 20);
+    await kvPut(env, "qc:pools", pools, 600);
+    await kvPut(env, "qc:pools_at", Date.now(), 600);
+  }
+
+  for (const pool of pools) {
+    try {
+      const data = await qcJson(QC_DEDUST_API + "/pools/" + encodeURIComponent(pool) + "/trades?page_size=100");
+      const byId = new Map();
+      for (const trade of collectObjects(data)) {
+        const id = qcTradeId(trade);
+        if (id && qcTradeSide(trade)) byId.set(id, trade);
+      }
+      const trades = [...byId.values()].reverse();
+      const initKey = "qc:pool-init:" + pool;
+      if (!(await env.STATE.get(initKey))) {
+        for (const trade of trades) {
+          const id = qcTradeId(trade);
+          await env.STATE.put("qc:seen:" + pool + ":" + id, "1", { expirationTtl: 2592000 });
+        }
+        await env.STATE.put(initKey, "1", { expirationTtl: 2592000 });
+        continue;
+      }
+
+      for (const trade of trades) {
+        const id = qcTradeId(trade);
+        const seenKey = "qc:seen:" + pool + ":" + id;
+        if (await env.STATE.get(seenKey)) continue;
+        if (qcTradeSide(trade) !== "buy") {
+          await env.STATE.put(seenKey, "1", { expirationTtl: 2592000 });
+          continue;
+        }
+
+        const qcRaw = trade.amount_out ?? trade.amount_bought ?? trade.token_amount ?? null;
+        const tonRaw = trade.amount_in ?? trade.amount_sold ?? trade.quote_amount ?? null;
+        const txHash = trade.tx_hash || trade.transaction_hash || trade.hash || null;
+        const timestamp = qcTradeTimestamp(trade);
+        const timeText = timestamp
+          ? new Date(timestamp).toLocaleString("ru-RU", { timeZone: "UTC" }) + " UTC"
+          : "время не указано";
+        const lines = [
+          "🟢 <b>QUANCORE — ПОКУПКА $QC</b>",
+          qcRaw !== null ? "🪙 Получено: <b>" + esc(qcFormatAmount(qcRaw)) + " QC</b>" : null,
+          tonRaw !== null ? "💎 Оплачено: <b>" + esc(qcFormatAmount(tonRaw)) + " TON</b>" : null,
+          "🕒 " + esc(timeText),
+          "🏦 DeDust",
+          txHash ? "🔗 <a href=\"" + QC_TON_EXPLORER + encodeURIComponent(String(txHash)) + "\">Транзакция</a> · <a href=\"" + QC_ALERT_LINK + "\">DeDust</a>"
+            : "<a href=\"" + QC_ALERT_LINK + "\">Открыть DeDust</a>",
+        ].filter(Boolean).join("\n");
+
+        let delivered = true;
+        for (const chatId of chats) {
+          const chatSeenKey = "qc:sent:" + chatId + ":" + pool + ":" + id;
+          if (await env.STATE.get(chatSeenKey)) continue;
+          const sent = await tg(env, "sendMessage", {
+            chat_id: Number(chatId),
+            text: lines,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+          });
+          if (sent) await env.STATE.put(chatSeenKey, "1", { expirationTtl: 2592000 });
+          else delivered = false;
+        }
+        if (delivered) await env.STATE.put(seenKey, "1", { expirationTtl: 2592000 });
+      }
+    } catch (error) {
+      console.log("QC DEX POLL ERR", pool, error && error.message);
+    }
+  }
+}
+
 async function weeklyPromo(env) {
   const d = new Date();
   if (d.getUTCDay() !== 1 || d.getUTCHours() !== 12) return;
@@ -547,5 +803,11 @@ export default {
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(weeklyPromo(env).catch((e) => console.log("cron error", e && e.stack)));
+    ctx.waitUntil(pollQcTrades(env).catch((e) => console.log("QC DEX cron error", e && e.stack)));
   },
 };
+
+
+export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun };
+
+export { qcFormatAmount, qcTradeSide, qcTradeId, qcPoolAddress, normalizeTonAddress, qcTradeTimestamp };
