@@ -22,6 +22,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Validate Worker before deployment
+        run: |
+          node --input-type=module --check < worker.js
+          node --test tests/*.test.mjs
+
+      - name: Validate legacy Python entry point
+        run: python -m py_compile bot.py
+
       - name: Sync Worker secrets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
