@@ -160,7 +160,7 @@ test("marketing commands include non-investment and token-status safeguards", as
     assert.match(prompt, /Не обещай доходность/);
     assert.match(prompt, /Не призывай покупать/);
   }
-  assert.match(prompts[1], /статус ликвидности.*/token/);
+  assert.match(prompts[1], /статус ликвидности.*\/token/);
 });
 
 test("AI moderation checks short non-empty messages", async () => {
