@@ -29,8 +29,10 @@ test("command parser handles bot mentions and whitespace", () => {
     cmd: "/campaign",
     arg: "launch update",
   });
-  assert.equal(worker.parseBotCommand("hello"), null);
   assert.equal(worker.parseBotCommand("/bad-command"), null);
+  assert.equal(worker.parseBotCommand("/help@some_other_bot"), null);
+  assert.deepEqual(worker.parseBotCommand("/help@QUANTUM_II_BOT"), { cmd: "/help", arg: "" });
+  assert.equal(worker.parseBotCommand("hello"), null);
   assert.equal(worker.parseBotCommand(null), null);
 });
 
@@ -94,6 +96,17 @@ test("AI runner falls back only for a retired or unavailable model", async () =>
     return { choices: [{ message: { content: "fallback response" } }] };
   } } };
   assert.equal(await worker.aiRun(env, "system", "prompt"), "fallback response");
+  assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"]);
+});
+
+test("AI runner falls back when Workers AI returns a structured unavailable-model error", async () => {
+  const calls = [];
+  const env = { AI: { run: async (model) => {
+    calls.push(model);
+    if (calls.length === 1) return { success: false, errors: [{ code: 5028, message: "Model deprecated" }] };
+    return { response: "fallback from structured error" };
+  } } };
+  assert.equal(await worker.aiRun(env, "system", "prompt"), "fallback from structured error");
   assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"]);
 });
 
