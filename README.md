@@ -8,7 +8,7 @@
 |---|---|
 | Рантайм | Cloudflare Workers (`worker.js`, вебхук + крон каждую минуту) |
 | Состояние | Cloudflare KV, namespace `STATE` (варны, рефералы, AI-флаги, лог чата) |
-| AI | Cloudflare Workers AI, `@cf/meta/llama-3.1-8b-instruct` (биндинг `AI`, без внешних ключей) |
+| AI | Cloudflare Workers AI, `@cf/google/gemma-4-26b-a4b-it` (резерв: `@cf/qwen/qwen3.8-27b`, биндинг `AI`) |
 | CI/CD | GitHub Actions `.github/workflows/deploy.yml` |
 | Секреты | `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 
@@ -36,6 +36,8 @@
 - `/campaign тема` — черновик рекламной кампании; `/campaign_preview`, `/campaign_publish`, `/campaign_cancel` — просмотр, ручная публикация и отмена
 
 ## AI-слои
+
+Основная модель — Gemma 4 26B A4B; Qwen 3.8 27B используется как резерв при ответе Cloudflare о снятой с поддержки/неизвестной модели. Ошибки AI не блокируют обработку обычных сообщений.
 
 1. **AI-модерация** — сообщения от 40 символов проверяются Llama 3.1: спам/реклама/токсичность → удаление + предупреждение (2 мута → бан). Лимит 20 AI-проверок/мин на чат, админов не трогает.
 2. **AI-ответы** — `/ask`, упоминание бота, реплай на сообщение бота.
