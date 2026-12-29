@@ -1,35 +1,33 @@
 # QUANTUM — статус разработки на 29.12.2026
 
-## Проверенное состояние GitHub
+## Production deployment
 
 - Основная ветка: `main`.
-- Последний проверенный production commit: `b08933277a241cbb3a985cd4bd5c04b486ad0360`.
-- Для этого commit GitHub Actions CI и Deploy завершились успешно.
-- Рабочая доработка выполняется в PR #10: https://github.com/Alexkkkkk/quantum-bot/pull/10.
-- PR #10 содержит исправления Worker, тесты, новую модель Workers AI, интеграцию уведомлений DeDust и проверки перед production deploy.
-- Изменения PR #10 ещё не являются production: до слияния они находятся только в рабочей ветке.
+- Последний production commit: `6cba7dcde26702ef6823da6c5f66410820e1784a`.
+- GitHub Actions CI: success.
+- GitHub Actions Deploy to Cloudflare: success.
+- Cloudflare Worker `quantum-bot` задеплоен; версия: `4f2386a3-d6b4-4af7-825f-4a8cec06e412`.
+- В Cloudflare bindings подтверждены KV namespace `STATE` и Workers AI binding `AI`.
+- GitHub Actions подтвердил загрузку секретов `TELEGRAM_BOT_TOKEN` и `WEBHOOK_SECRET` без раскрытия их значений.
 
-## Изменения в PR #10
+## Включённые изменения
 
-1. Исправлена проверка результата отправки личного сообщения Telegram.
-2. Черновик кампании не удаляется, если Telegram не подтвердил публикацию.
-3. Разбор команд и рекламного Telegram-блока покрыт unit-тестами.
-4. Длительность mute ограничена 30 днями.
-5. Добавлены тесты для TON-адресов, направления DeDust-сделок, форматирования сумм и AI fallback.
-6. Старую Workers AI модель `@cf/meta/llama-3.1-8b-instruct` заменяет `@cf/google/gemma-4-26b-a4b-it`; резервная модель — `@cf/qwen/qwen3.8-27b`.
-7. Добавлены админ-команды `/qcalerts_on` и `/qcalerts_off`; ошибки отправки DEX-уведомлений не должны приводить к повторной отправке уже доставленных сообщений.
-8. CI и deploy workflow запускают синтаксические проверки и unit-тесты. Секреты синхронизируются до деплоя.
+1. Workers AI: основная модель `@cf/google/gemma-4-26b-a4b-it`; резервная `@cf/qwen/qwen3.8-27b` при явном отказе основной модели.
+2. Рекламные кампании: корректная обработка личной доставки и сохранение черновика при ошибке публикации.
+3. DeDust: команды `/qcalerts_on` и `/qcalerts_off`, минутный polling и дедупликация уведомлений.
+4. CI: 12 Node.js unit-тестов, проверка синтаксиса Worker, legacy Python compile и сканирование токенов.
+5. Deploy: синхронизация секретов до публикации Worker; scheduled deployment каждые 6 часов.
+6. После следующего деплоя workflow дополнительно проверит Worker health endpoint, авторизацию Telegram Bot API и адрес webhook.
 
-## Что нужно проверить после слияния
+## Что проверить в Telegram
 
-- Деплой Cloudflare Worker завершился успешно.
-- Telegram webhook отвечает и проверяет `WEBHOOK_SECRET`.
-- В тестовой группе проверить `/help`, `/ask`, `/digest`, `/campaign`, `/campaign_publish` и команды QUANCORE.
-- Включать DeDust alerts только после подтверждения корректной работы в тестовой группе.
-- Не включать автопубликацию рекламных материалов: публикация должна оставаться действием администратора.
+- В тестовой группе: `/help`, `/ask`, `/digest`, `/campaign`, `/campaign_preview`, `/campaign_publish`.
+- Администратору: `/qcalerts_on` и `/qcalerts_off`.
+- Реальные покупки DeDust появятся в уведомлениях только если существует пул $QC и DeDust API возвращает сделки. Если пула нет, отсутствие уведомлений ожидаемо.
+- Автопубликация рекламы не включена: публикация остаётся отдельным действием администратора.
 
 ## Безопасность
 
-В прежней версии этого документа было указано, что GitHub PAT, Cloudflare API Token и Telegram bot token могли публиковаться в переписке. Если любой из этих секретов действительно раскрывался, его необходимо отозвать и выпустить заново. Секреты должны храниться только в GitHub Actions Secrets и Cloudflare Worker Secrets — не в исходниках, README, issues или сообщениях.
+В прежней версии документа было указано, что GitHub PAT, Cloudflare API Token и Telegram bot token могли публиковаться в переписке. Если любой из этих секретов действительно раскрывался, его необходимо отозвать и выпустить заново. Секреты должны храниться только в GitHub Actions Secrets и Cloudflare Worker Secrets — не в исходниках, README, issues или сообщениях.
 
 Никогда не добавлять в репозиторий реальные токены, пароли, seed-фразы или приватные ключи.
