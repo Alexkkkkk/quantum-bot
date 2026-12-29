@@ -155,9 +155,29 @@ async function personalLink(env, chatId, userId) {
 }
 
 function toSeconds(s, def = 600) {
-  const m = /^(\d+)([mhd]?)$/.exec((s || "").trim());
+  const m = /^(\\d+)([mhd]?)$/.exec((s || "").trim());
   if (!m) return def;
-  return Number(m[1]) * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
+  const amount = Number(m[1]);
+  if (!Number.isSafeInteger(amount) || amount < 1) return def;
+  const seconds = amount * ({ "": 1, m: 60, h: 3600, d: 86400 }[m[2]]);
+  if (!Number.isSafeInteger(seconds)) return 30 * 86400;
+  return Math.min(seconds, 30 * 86400);
+}
+
+function parseBotCommand(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return null;
+  const [head, ...rest] = trimmed.split(/\\s+/);
+  const cmd = head.split("@")[0].toLowerCase();
+  if (!/^\\/[a-z0-9_]+$/.test(cmd)) return null;
+  return { cmd, arg: rest.join(" ").trim() };
+}
+
+function extractTelegramPost(content) {
+  if (typeof content !== "string") return "";
+  const match = /TELEGRAM\\s*[:：-]\\s*([\\s\\S]*?)(?=\\n\\s*(?:X|VIDEO|CTA)\\s*[:：-]|$)/i.exec(content);
+  return (match ? match[1] : content).trim();
 }
 
 // ---------- AI LAYER (Cloudflare Workers AI) ----------
@@ -254,9 +274,9 @@ async function handleMessage(env, msg) {
     return;
   }
   if (text.startsWith("/")) {
-    const [head, ...rest] = text.split(" ");
-    const cmd = head.split("@")[0].toLowerCase();
-    const arg = rest.join(" ").trim();
+    const parsed = parseBotCommand(text);
+    if (!parsed) return;
+    const { cmd, arg } = parsed;
     if (cmd === "/id") { await tg(env, "sendMessage", { chat_id: chatId, text: `chat_id: ${chatId}\nuser_id: ${user.id}` }); return; }
     if (cmd === "/rules") { await tg(env, "sendMessage", { chat_id: chatId, text: RULES }); return; }
     if (cmd === "/help") {
@@ -348,7 +368,7 @@ async function handleMessage(env, msg) {
       if (!campaign) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI сейчас недоступен, попробуйте позже." }); return; }
       await kvPut(env, "campaign:draft:" + chatId, { author: user.id, created: Date.now(), content: campaign }, 86400);
       const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 ЧЕРНОВИК РЕКЛАМНОЙ КАМПАНИИ QUANTUM (не опубликован)\\n\\n" + campaign.slice(0, 3500) + "\\n\\nДля публикации Telegram-версии в группе используйте /campaign_publish." });
-      if (privateSent && privateSent.ok) {
+      if (privateSent) {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа и отправлен вам в личные сообщения. Публикация только после /campaign_publish." });
       } else {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа. Просмотр: /campaign_preview. Публикация: /campaign_publish." });
@@ -366,10 +386,13 @@ async function handleMessage(env, msg) {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
       const draft = await kvGet(env, "campaign:draft:" + chatId);
       if (!draft || !draft.content) { await tg(env, "sendMessage", { chat_id: chatId, text: "Нет черновика. Создайте: /campaign тема" }); return; }
-      const match = /TELEGRAM\s*[:：-]\s*([\s\S]*?)(?=\n\s*(?:X|VIDEO|CTA)\s*[:：-]|$)/i.exec(draft.content);
-      const post = match ? match[1].trim() : draft.content.trim();
+      const post = extractTelegramPost(draft.content);
       if (!post) { await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось выделить Telegram-пост. Проверьте /campaign_preview." }); return; }
-      await tg(env, "sendMessage", { chat_id: chatId, text: post.slice(0, 3900), disable_web_page_preview: true });
+      const published = await tg(env, "sendMessage", { chat_id: chatId, text: post.slice(0, 3900), disable_web_page_preview: true });
+      if (!published) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось опубликовать пост. Черновик сохранён — попробуйте позже." });
+        return;
+      }
       await kvPut(env, "campaign:last_published:" + chatId, { at: Date.now(), by: user.id }, 2592000);
       await env.STATE.delete("campaign:draft:" + chatId);
       return;
@@ -549,3 +572,6 @@ export default {
     ctx.waitUntil(weeklyPromo(env).catch((e) => console.log("cron error", e && e.stack)));
   },
 };
+
+
+export { toSeconds, parseBotCommand, extractTelegramPost, esc };
