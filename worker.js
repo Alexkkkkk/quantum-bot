@@ -23,8 +23,8 @@ const FLOOD_LIMIT = 6, FLOOD_WINDOW = 10;
 const WARN_MUTE = [600, 3600];
 
 const BOT_USERNAME = "quantum_ii_bot";
-const AI_MODEL = "@cf/qwen/qwen3.8-27b";
-const AI_FALLBACK_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const AI_FALLBACK_MODEL = "@cf/qwen/qwen3.8-27b";
 const QC_TOKEN = "EQCSAT3Nh1Rmo1zfw68hkb8TcR0gnxpyM5LW-oaKzuxtbZda";
 const QC_LAUNCH = "https://tonraffles.app/jetton/fairlaunch/QC";
 const AI_CHECK_MINLEN = 40, AI_CHECKS_PER_MIN = 20, LOG_MAX = 50;
