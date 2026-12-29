@@ -60,3 +60,47 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy
 
+      - name: Smoke test Worker and Telegram webhook
+        env:
+          WORKER_URL: https://quantum-bot.quasar-kander.workers.dev
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          worker_json="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 "$WORKER_URL")"
+          printf '%s' "$worker_json" | node -e '
+            let input = "";
+            process.stdin.on("data", chunk => input += chunk);
+            process.stdin.on("end", () => {
+              const result = JSON.parse(input);
+              if (result.ok !== true || result.service !== "QUANTUM bot") process.exit(1);
+              console.log("Worker health endpoint: OK");
+            });
+          '
+          telegram_json="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe")"
+          printf '%s' "$telegram_json" | node -e '
+            let input = "";
+            process.stdin.on("data", chunk => input += chunk);
+            process.stdin.on("end", () => {
+              const result = JSON.parse(input);
+              if (result.ok !== true || String(result.result?.username || "").toLowerCase() !== "quantum_ii_bot") process.exit(1);
+              console.log("Telegram Bot API authentication: OK");
+            });
+          '
+          webhook_json="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")"
+          printf '%s' "$webhook_json" | WORKER_URL="$WORKER_URL" node -e '
+            let input = "";
+            process.stdin.on("data", chunk => input += chunk);
+            process.stdin.on("end", () => {
+              const result = JSON.parse(input);
+              if (result.ok !== true || !result.result?.url) process.exit(1);
+              const expected = new URL(process.env.WORKER_URL);
+              const actual = new URL(result.result.url);
+              if (actual.host !== expected.host) {
+                console.error("Telegram webhook host does not match the deployed Worker");
+                process.exit(1);
+              }
+              console.log("Telegram webhook host: OK; pending updates: " + (result.result.pending_update_count || 0));
+              if (result.result.last_error_message) console.log("Telegram reports a recent webhook error; inspect getWebhookInfo.");
+            });
+          '
+
