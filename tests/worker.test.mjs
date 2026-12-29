@@ -37,7 +37,7 @@ test("command parser handles bot mentions and whitespace", () => {
 test("campaign parser extracts only the Telegram section", () => {
   const draft = "TELEGRAM:\nLaunch update\nJoin the community\n\nX:\nShort post\nVIDEO:\nScene 1\nCTA:\nJoin";
   assert.equal(worker.extractTelegramPost(draft), "Launch update\nJoin the community");
-  assert.equal(worker.extractTelegramPost("A plain draft"), "A plain draft");
+  assert.equal(worker.extractTelegramPost("A plain draft"), "");
   assert.equal(worker.extractTelegramPost(null), "");
 });
 
