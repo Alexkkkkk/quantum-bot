@@ -106,3 +106,87 @@ test("AI runner does not spend on a fallback after transient primary errors", as
   assert.equal(await worker.aiRun(env, "system", "prompt"), null);
   assert.deepEqual(calls, ["@cf/google/gemma-4-26b-a4b-it"]);
 });
+
+
+function mockState(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    async get(key) { return values.has(key) ? values.get(key) : null; },
+    async put(key, value) { values.set(key, String(value)); },
+    async delete(key) { values.delete(key); },
+  };
+}
+
+async function withTelegramMock(handler, run) {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    const method = String(url).split("/").pop();
+    const payload = JSON.parse(options.body || "{}");
+    calls.push({ method, payload });
+    const result = await handler(method, payload);
+    return { json: async () => result };
+  };
+  try { await run(calls); } finally { globalThis.fetch = originalFetch; }
+}
+
+test("failed mute does not claim success or increment warnings", async () => {
+  const state = mockState();
+  await withTelegramMock(async (method) => {
+    if (method === "getChatMember") return { ok: true, result: { status: "administrator" } };
+    if (method === "restrictChatMember") return { ok: false, description: "not enough rights" };
+    return { ok: true, result: { message_id: 1 } };
+  }, async (calls) => {
+    const env = { TELEGRAM_BOT_TOKEN: "test", STATE: state };
+    await worker.handleMessage(env, {
+      chat: { id: -1001, type: "supergroup" },
+      from: { id: 10, first_name: "Admin" },
+      text: "/mute 30m",
+      reply_to_message: { message_id: 7, from: { id: 20, first_name: "Member" } },
+    });
+    assert.equal(await state.get("warn:-1001:20"), null);
+    const notices = calls.filter(c => c.method === "sendMessage").map(c => c.payload.text).join("\\n");
+    assert.match(notices, /Не удалось выдать мут/);
+    assert.doesNotMatch(notices, /в муте/);
+  });
+});
+
+test("failed unmute preserves warning state", async () => {
+  const state = mockState({ "warn:-1002:20": "2" });
+  await withTelegramMock(async (method) => {
+    if (method === "getChatMember") return { ok: true, result: { status: "administrator" } };
+    if (method === "restrictChatMember") return { ok: false, description: "not enough rights" };
+    return { ok: true, result: { message_id: 1 } };
+  }, async (calls) => {
+    const env = { TELEGRAM_BOT_TOKEN: "test", STATE: state };
+    await worker.handleMessage(env, {
+      chat: { id: -1002, type: "supergroup" },
+      from: { id: 10, first_name: "Admin" },
+      text: "/unmute",
+      reply_to_message: { message_id: 7, from: { id: 20, first_name: "Member" } },
+    });
+    assert.equal(await state.get("warn:-1002:20"), "2");
+    const notice = calls.find(c => c.method === "sendMessage").payload.text;
+    assert.match(notice, /Не удалось снять мут/);
+  });
+});
+
+test("failed description update does not persist a false success", async () => {
+  const state = mockState();
+  await withTelegramMock(async (method) => {
+    if (method === "getChatMember") return { ok: true, result: { status: "administrator" } };
+    if (method === "setChatDescription") return { ok: false, description: "not enough rights" };
+    return { ok: true, result: { message_id: 1 } };
+  }, async (calls) => {
+    const env = { TELEGRAM_BOT_TOKEN: "test", STATE: state };
+    await worker.handleMessage(env, {
+      chat: { id: -1003, type: "supergroup" },
+      from: { id: 10, first_name: "Admin" },
+      text: "/desc Новое описание",
+    });
+    assert.equal(await state.get("desc:-1003"), null);
+    const notice = calls.find(c => c.method === "sendMessage").payload.text;
+    assert.match(notice, /Не удалось изменить описание/);
+  });
+});

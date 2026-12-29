@@ -80,23 +80,33 @@ async function isAdmin(env, chatId, userId) {
 async function punish(env, chatId, user, reason) {
   const key = `warn:${chatId}:${user.id}`;
   const n = Number((await kvGet(env, key)) || 0) + 1;
-  await env.STATE.put(key, String(n));
   if (n <= WARN_MUTE.length) {
-    await tg(env, "restrictChatMember", {
+    const restricted = await tg(env, "restrictChatMember", {
       chat_id: chatId, user_id: user.id, permissions: MUTED,
       until_date: Math.floor(Date.now() / 1000) + WARN_MUTE[n - 1],
     });
+    if (!restricted) {
+      await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось применить мут: проверьте права бота и повторите попытку." });
+      return false;
+    }
+    await env.STATE.put(key, String(n));
     await tg(env, "sendMessage", {
       chat_id: chatId, parse_mode: "HTML",
       text: `⚠️ ${mention(user)}, предупреждение ${n}/${WARN_MUTE.length}: ${reason}. Мут ${Math.round(WARN_MUTE[n - 1] / 60)} мин.`,
     });
-  } else {
-    await tg(env, "banChatMember", { chat_id: chatId, user_id: user.id });
-    await tg(env, "sendMessage", {
-      chat_id: chatId, parse_mode: "HTML",
-      text: `🚫 ${mention(user)} забанен: лимит предупреждений исчерпан.`,
-    });
+    return true;
   }
+  const banned = await tg(env, "banChatMember", { chat_id: chatId, user_id: user.id });
+  if (!banned) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось заблокировать участника: проверьте права бота." });
+    return false;
+  }
+  await env.STATE.put(key, String(n));
+  await tg(env, "sendMessage", {
+    chat_id: chatId, parse_mode: "HTML",
+    text: `🚫 ${mention(user)} забанен: лимит предупреждений исчерпан.`,
+  });
+  return true;
 }
 
 async function onJoin(env, chatId, user, referrer) {
@@ -324,7 +334,7 @@ async function handleMessage(env, msg) {
     }
     if (cmd === "/ai_status") {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
-      await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 QUANTUM AI CORE\\nАктивные модули: Marketing, Analytics, Support, Token Info, Developer.\\nSecurity: текущая AI-модерация.\\nАвтопубликация и торговые действия отключены." });
+      await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 QUANTUM AI CORE\nАктивные модули: Marketing, Analytics, Support, Token Info, Developer.\nSecurity: текущая AI-модерация.\nАвтопубликация и торговые действия отключены." });
       return;
     }
     const aiLayerCommands = {
@@ -347,7 +357,7 @@ async function handleMessage(env, msg) {
       let context = arg;
       if (layer === "analytics") {
         const log = (await kvGet(env, `log:${chatId}`)) || [];
-        context = "Доступный журнал сообщений (неполный):\\n" + log.slice(-40).map(m => `${m.u}: ${m.t}`).join("\\n") + "\\nЗадача: " + arg;
+        context = "Доступный журнал сообщений (неполный):\n" + log.slice(-40).map(m => `${m.u}: ${m.t}`).join("\n") + "\nЗадача: " + arg;
       } else if (layer === "token") {
         context = "Известно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Реального источника цены/объёмов в этом запросе нет. Задача: " + arg;
       }
@@ -389,7 +399,7 @@ async function handleMessage(env, msg) {
         "Контекст кампании: " + brief + "\nИзвестно: проект QUANTUM, токен QUANCORE ($QC), сеть TON. Сайт/DEX/статистику не выдумывать.", 900);
       if (!campaign) { await tg(env, "sendMessage", { chat_id: chatId, text: "AI сейчас недоступен, попробуйте позже." }); return; }
       await kvPut(env, "campaign:draft:" + chatId, { author: user.id, created: Date.now(), content: campaign }, 86400);
-      const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 ЧЕРНОВИК РЕКЛАМНОЙ КАМПАНИИ QUANTUM (не опубликован)\\n\\n" + campaign.slice(0, 3500) + "\\n\\nДля публикации Telegram-версии в группе используйте /campaign_publish." });
+      const privateSent = await tg(env, "sendMessage", { chat_id: user.id, text: "🧠 ЧЕРНОВИК РЕКЛАМНОЙ КАМПАНИИ QUANTUM (не опубликован)\n\n" + campaign.slice(0, 3500) + "\n\nДля публикации Telegram-версии в группе используйте /campaign_publish." });
       if (privateSent) {
         await tg(env, "sendMessage", { chat_id: chatId, text: "🧠 Черновик кампании сохранён на 24 часа и отправлен вам в личные сообщения. Публикация только после /campaign_publish." });
       } else {
@@ -472,28 +482,43 @@ async function handleMessage(env, msg) {
       if (!(await isAdmin(env, chatId, user.id))) { await tg(env, "sendMessage", { chat_id: chatId, text: "Только для администраторов." }); return; }
       if (cmd === "/setup") { await setupChat(env, chatId, user.id); return; }
       if (cmd === "/desc") {
-        await kvPut(env, `desc:${chatId}`, arg.slice(0, 255));
-        await tg(env, "setChatDescription", { chat_id: chatId, description: arg.slice(0, 255) });
-        await tg(env, "sendMessage", { chat_id: chatId, text: "Описание чата обновлено." });
+        const updated = await tg(env, "setChatDescription", { chat_id: chatId, description: arg.slice(0, 255) });
+        if (updated) {
+          await kvPut(env, `desc:${chatId}`, arg.slice(0, 255));
+          await tg(env, "sendMessage", { chat_id: chatId, text: "Описание чата обновлено." });
+        } else {
+          await tg(env, "sendMessage", { chat_id: chatId, text: "Не удалось изменить описание. Проверьте права бота и длину текста." });
+        }
         return;
       }
       if (cmd === "/title") {
-        if (arg) { await tg(env, "setChatTitle", { chat_id: chatId, title: arg.slice(0, 128) }); await tg(env, "sendMessage", { chat_id: chatId, text: "Название чата обновлено." }); }
+        if (arg) {
+          const updated = await tg(env, "setChatTitle", { chat_id: chatId, title: arg.slice(0, 128) });
+          await tg(env, "sendMessage", { chat_id: chatId, text: updated
+            ? "Название чата обновлено."
+            : "Не удалось изменить название. Проверьте права бота и длину текста." });
+        }
         return;
       }
       const target = msg.reply_to_message && msg.reply_to_message.from;
       if (!target) { await tg(env, "sendMessage", { chat_id: chatId, text: "Ответьте (реплаем) на сообщение нарушителя." }); return; }
       if (cmd === "/warn") await punish(env, chatId, target, "нарушение правил");
       else if (cmd === "/mute") {
-        await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: MUTED, until_date: Math.floor(Date.now() / 1000) + toSeconds(arg) });
-        await tg(env, "sendMessage", { chat_id: chatId, text: `🔇 ${target.first_name} в муте.` });
+        const restricted = await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: MUTED, until_date: Math.floor(Date.now() / 1000) + toSeconds(arg) });
+        await tg(env, "sendMessage", { chat_id: chatId, text: restricted
+          ? `🔇 ${target.first_name} в муте.`
+          : "Не удалось выдать мут. Проверьте права бота и статус участника." });
       } else if (cmd === "/unmute") {
-        await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: FREE });
-        await env.STATE.delete(`warn:${chatId}:${target.id}`);
-        await tg(env, "sendMessage", { chat_id: chatId, text: `🔊 ${target.first_name} снова может писать.` });
+        const unrestricted = await tg(env, "restrictChatMember", { chat_id: chatId, user_id: target.id, permissions: FREE });
+        if (unrestricted) await env.STATE.delete(`warn:${chatId}:${target.id}`);
+        await tg(env, "sendMessage", { chat_id: chatId, text: unrestricted
+          ? `🔊 ${target.first_name} снова может писать.`
+          : "Не удалось снять мут. Проверьте права бота." });
       } else if (cmd === "/ban") {
-        await tg(env, "banChatMember", { chat_id: chatId, user_id: target.id });
-        await tg(env, "sendMessage", { chat_id: chatId, text: `🚫 ${target.first_name} забанен.` });
+        const banned = await tg(env, "banChatMember", { chat_id: chatId, user_id: target.id });
+        await tg(env, "sendMessage", { chat_id: chatId, text: banned
+          ? `🚫 ${target.first_name} забанен.`
+          : "Не удалось заблокировать участника. Проверьте права бота." });
       } else if (cmd === "/del") {
         await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.reply_to_message.message_id });
       }
@@ -808,6 +833,6 @@ export default {
 };
 
 
-export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun };
+export { toSeconds, parseBotCommand, extractTelegramPost, esc, aiRun, handleMessage };
 
 export { qcFormatAmount, qcTradeSide, qcTradeId, qcPoolAddress, normalizeTonAddress, qcTradeTimestamp };

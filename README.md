@@ -14,6 +14,8 @@
 
 Прод: https://quantum-bot.quasar-kander.workers.dev
 
+**Источник истины для production — `worker.js` на Cloudflare Workers.** `bot.py` оставлен как устаревшая standalone-реализация для справки и проверки синтаксиса; его нельзя запускать одновременно с webhook-ботом: он использует long polling, отдельное состояние на диске и старую логику капчи. Изменения production-функций вносятся в Worker.
+
 ## Команды бота
 
 **Для всех:**
